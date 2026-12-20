@@ -11,6 +11,11 @@ Orange Pi 6 Plus) is released together under the same version.
 
 ## [Unreleased]
 
+## [v2026.12.19] - 2026-12-19
+
+Released with every other AraOS device image under the shared version. The installer's offline
+fallback tag (`RELEASE_FALLBACK_TAG` in `scripts/lib/release.sh`) is now `v2026.12.19`.
+
 ### Fixed
 - **Bluetooth** (`scripts/build/rootfs-setup.sh`): the image shipped without BlueZ, although the BCM4345C5 firmware and the kernel's HCI UART drivers were already in it, so the AP6256's Bluetooth never came up.
   - `bluez` is in the debootstrap `--include` list (plus a safety-net install), and `bluetooth.service` is enabled explicitly.
