@@ -19,6 +19,7 @@ Orange Pi 6 Plus) is released together under the same version.
   - `avahi-daemon` is in the debootstrap `--include` list (plus a safety-net install) and enabled. It answers on every interface, hotspot included.
   - New `openastro-hostname-sync.path`/`.service` (`scripts/build/openastro-hostname-sync`): avahi reads the hostname only at startup, so after a rename (AlpacaBridge app, `hostnamectl`) the unit kept answering to the old name until a reboot. When `/etc/hostname` changes, the service points `127.0.1.1` in `/etc/hosts` at the new name and restarts avahi, so `<new-name>.local` answers within seconds. Tested on hardware in both directions.
   - README: one connection section (hotspot `172.24.1.1`, `openastro.local` or the router-assigned IP on a network, `.lan` only with routers that register names). Dropped the claim that `openastro.lan` works from the hotspot: it resolved only by forwarding to an upstream router that knew the name.
+- **The unit could not resolve other `.local` names** (`scripts/build/rootfs-setup.sh`): avahi published `openastro.local`, but without `libnss-mdns` the unit itself could not look up another machine by `.local` name (a camera, mount or PC). `libnss-mdns` is in the debootstrap `--include` list (plus a safety-net install), and `mdns4_minimal [NOTFOUND=return]` is ensured in the `hosts:` line of `/etc/nsswitch.conf`.
 
 ## [v2026.12.10] - 2026-12-10
 
