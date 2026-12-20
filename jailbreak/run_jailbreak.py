@@ -241,7 +241,11 @@ def scan_network():
                         print(f'    {detail}')
 
         # Found a confirmed ASIAIR on this subnet: no need to sweep the rest.
-        if any(d[3]['is_asiair'] for d in found_devices):
+        # Only a high-confidence match (ASIAIR/ZWO hostname, or 5+ of the 8
+        # fingerprint ports) counts; a medium match (3-4 ports) could be some
+        # other device, and stopping on it could skip the real ASIAIR on a
+        # later subnet.
+        if any(d[3]['is_asiair'] and d[3]['confidence'] == 'high' for d in found_devices):
             remaining = len(subnets) - subnets.index((local_ip, netmask)) - 1
             if remaining:
                 print(f'ASIAIR found; skipping {remaining} other subnet(s).')
