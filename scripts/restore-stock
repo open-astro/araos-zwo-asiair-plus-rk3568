@@ -95,11 +95,18 @@ check_size() {
     fi
 }
 
+# The p3 (stock kernel) backup is required with --full and optional in the
+# default mode, where it is restored only if present. Look it up once here,
+# so both modes size-check it before anything is written.
+$FULL_RESTORE || BOOT=$(find_backup "p3_boot.bin")
+
 check_size "$ROOTFS" 1000000000 "Rootfs (p7)"
+if [ -n "$BOOT" ]; then
+    check_size "$BOOT" 10000000 "Boot image (p3)"
+fi
 if $FULL_RESTORE; then
     check_size "$BOOTLOADER" 1000000 "Bootloader"
     check_size "$UBOOT" 1000000 "U-Boot (p1)"
-    check_size "$BOOT" 10000000 "Boot image (p3)"
 fi
 
 # --- Begin restore ---
@@ -169,8 +176,6 @@ if $FULL_RESTORE; then
     fi
 
 else
-    BOOT=$(find_backup "p3_boot.bin")
-
     echo "=== Restore Stock Kernel + Rootfs ==="
     echo ""
     echo "This will restore from your backup:"
