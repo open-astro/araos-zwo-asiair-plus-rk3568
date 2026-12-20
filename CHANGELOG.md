@@ -1,6 +1,6 @@
 # OpenAstro Linux Changelog
 
-<img src="https://www.openastro.net/wp-content/uploads/2026/04/OpenAstro_logo.png" alt="AlpacaBridge logo" width="420">
+<img src="docs/araos-logo.png" alt="AraOS logo" width="240">
 
 All notable changes to OpenAstro Linux (rk-flashtool) will be documented in this file.
 

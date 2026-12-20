@@ -7,7 +7,7 @@
 # back to the newest version-stamped image cached in images_dir, and finally
 # to RELEASE_FALLBACK_TAG, so offline runs with a cached image still work.
 
-RELEASE_REPO="open-astro/rk-flashtool"
+RELEASE_REPO="open-astro/araos-zwo-asiair-plus-rk3568"
 RELEASE_FALLBACK_TAG="v2026.12.10"
 
 # A sane tag is v + digit, then digits/dots/hyphens/alphanumerics (covers

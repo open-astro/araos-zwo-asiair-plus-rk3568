@@ -1,6 +1,6 @@
 # OpenAstro Linux - Debian 13 Trixie for the ASIAIR Plus Rockchip
 
-<img src="https://www.openastro.net/wp-content/uploads/2026/04/OpenAstro_logo.png" alt="AlpacaBridge logo" width="420">
+<img src="docs/araos-logo.png" alt="AraOS logo" width="240">
 
 Replace the stock ZWO firmware on your ASIAIR Plus with **Debian 13 (Trixie)** while keeping full hardware support - USB, WiFi, DC power ports, LEDs, and GPIO. Restore to stock at any time from your backup.
 
@@ -28,8 +28,8 @@ OpenAstro Linux uses the **stock ASIAIR bootloader and kernel** - only the root 
 
 ```bash
 sudo apt install build-essential autoconf automake libusb-1.0-0-dev pkg-config sshpass python3 wget curl
-git clone https://github.com/open-astro/rk-flashtool.git
-cd rk-flashtool
+git clone https://github.com/open-astro/araos-zwo-asiair-plus-rk3568.git
+cd araos-zwo-asiair-plus-rk3568
 ./autogen.sh && ./configure && make
 ```
 
