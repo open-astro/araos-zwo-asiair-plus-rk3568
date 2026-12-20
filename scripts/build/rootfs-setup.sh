@@ -364,6 +364,21 @@ if ! chroot "$ROOTFS" dpkg -s avahi-daemon >/dev/null 2>&1; then
 fi
 chroot "$ROOTFS" /bin/bash -c "systemctl enable avahi-daemon" || true
 
+# The unit can also look up other machines' .local names (a camera, mount or
+# PC by name): libnss-mdns plus mdns4_minimal in the hosts line of
+# nsswitch.conf. In the debootstrap --include list; safety-net install like
+# above. Its postinst normally adds the hosts entry; make sure.
+if ! chroot "$ROOTFS" dpkg -s libnss-mdns >/dev/null 2>&1; then
+    echo "Installing libnss-mdns..."
+    chroot "$ROOTFS" /bin/bash -c "DEBIAN_FRONTEND=noninteractive apt-get install -y libnss-mdns" \
+        || echo "WARNING: could not install libnss-mdns - the unit will not resolve other .local names."
+fi
+if ! grep -qE '^hosts:.*mdns4' "$ROOTFS/etc/nsswitch.conf"; then
+    sed -i -E 's/^(hosts:.*[[:space:]])dns([[:space:]]|$)/\1mdns4_minimal [NOTFOUND=return] dns\2/' "$ROOTFS/etc/nsswitch.conf"
+fi
+grep -qE '^hosts:.*mdns4' "$ROOTFS/etc/nsswitch.conf" \
+    || echo "WARNING: could not add mdns4_minimal to nsswitch.conf; .local lookups from the unit will fail."
+
 # avahi reads the hostname once, at startup. When the hostname changes
 # (AlpacaBridge app, hostnamectl), update 127.0.1.1 in /etc/hosts and restart
 # avahi so <new-name>.local answers right away. See
@@ -724,6 +739,6 @@ if [ "$KERNEL_FLAVOR" = stock ]; then
 else
     echo "  Bluetooth: bluez + openastro-bt-addr (hci_bcm on uart1 via DT)"
 fi
-echo "  mDNS: avahi-daemon (openastro.local), follows hostname changes"
+echo "  mDNS: avahi-daemon (openastro.local), follows hostname changes; libnss-mdns resolves other .local names"
 echo ""
 echo "Next: build rootfs image with asiair-stock-flash.sh or manually"
