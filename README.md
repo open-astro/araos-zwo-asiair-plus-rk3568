@@ -1,4 +1,4 @@
-# OpenAstro Linux - Debian 13 Trixie for the ASIAIR Plus Rockchip
+# AraOS - Debian 13 Trixie for the ASIAIR Plus Rockchip
 
 <img src="docs/araos-logo.png" alt="AraOS logo" width="240">
 
@@ -15,7 +15,7 @@ The ASIAIR Mini (RV1126) is documented in [`hardware/asiair-mini-rv1126/`](hardw
 
 ## How It Works
 
-OpenAstro Linux uses the **stock ASIAIR bootloader and kernel** - only the root filesystem (partition 7) is replaced with Debian Trixie. This means:
+AraOS uses the **stock ASIAIR bootloader and kernel** - only the root filesystem (partition 7) is replaced with Debian Trixie. This means:
 
 - Stock boot chain is untouched (bootloader, kernel, device tree)
 - All hardware works out of the box (same drivers as stock)
@@ -52,14 +52,14 @@ The installer handles everything automatically:
 
 1. **Jailbreaks** your ASIAIR to enable SSH (over the network, no physical access)
 2. **Backs up** all partitions over SSH (~7.7 GB) - your only way back to stock
-3. **Downloads** the OpenAstro Linux image from GitHub Releases
-4. **Sets up the WiFi hotspot** - enabled by default like the other OpenAstro boards: the unit broadcasts its own network (like the stock ASIAIR); join it and reach the unit at `astro@172.24.1.1`. SSID `OpenAstro-XXXX` (XXXX = last 4 of the WiFi MAC), password `12345678`; change it later from the AlpacaBridge portal, override with `OPENASTRO_SSID`/`OPENASTRO_PSK`/`OPENASTRO_COUNTRY`, or set `OPENASTRO_WIFI=no` to skip and use wired Ethernet only
+3. **Downloads** the AraOS image from GitHub Releases
+4. **Sets up the WiFi hotspot** - enabled by default like the other AraOS boards: the unit broadcasts its own network (like the stock ASIAIR); join it and reach the unit at `astro@172.24.1.1`. SSID `OpenAstro-XXXX` (XXXX = last 4 of the WiFi MAC), password `12345678`; change it later from the AlpacaBridge portal, override with `OPENASTRO_SSID`/`OPENASTRO_PSK`/`OPENASTRO_COUNTRY`, or set `OPENASTRO_WIFI=no` to skip and use wired Ethernet only
 5. **Pauses** and asks you to enter Loader mode (hold the reset button while powering on)
-6. **Flashes** the stock boot chain from your backup + OpenAstro Linux rootfs
+6. **Flashes** the stock boot chain from your backup + AraOS rootfs
 
 Total time: ~15 minutes (mostly waiting for the backup transfer).
 
-> The install/flash scripts check GitHub for the latest OpenAstro release on startup (a quick probe, capped at 15 seconds). When offline they fall back to the newest image already downloaded to `images/`; passing an image path explicitly (`sudo scripts/flash-rootfs path/to/image.img.gz`) skips the check entirely.
+> The install/flash scripts check GitHub for the latest AraOS release on startup (a quick probe, capped at 15 seconds). When offline they fall back to the newest image already downloaded to `images/`; passing an image path explicitly (`sudo scripts/flash-rootfs path/to/image.img.gz`) skips the check entirely.
 
 ### 4. First Boot
 
@@ -74,7 +74,7 @@ ssh astro@openastro.local
 | Hostname | `openastro` (`openastro.local` via mDNS) |
 | Login | `astro` / `astro` - **change immediately:** `passwd` |
 | SSH | Enabled (root login disabled; unique host keys are generated on first boot) |
-| WiFi AP | `OpenAstro-XXXX` (5 GHz, ch 36), password `12345678` - on by default like the other OpenAstro boards |
+| WiFi AP | `OpenAstro-XXXX` (5 GHz, ch 36), password `12345678` - on by default like the other AraOS boards |
 | AP address | `172.24.1.1` (DHCP for clients) |
 | Ethernet | DHCP |
 | AlpacaBridge | Preinstalled ASCOM Alpaca server + web portal at `http://openastro.local:6800` (from the hotspot: `http://172.24.1.1:6800`) |
@@ -99,7 +99,7 @@ AlpacaBridge portal's WiFi card.
 
 [AlpacaBridge](https://github.com/open-astro/AlpacaBridge) comes preinstalled and updates via `apt` from apt.openastro.net. Its web portal manages devices, WiFi (scan/join networks, hotspot settings, regulatory country), and time sync.
 
-> The hotspot uses 5 GHz channel 36 (matching the other OpenAstro boards), verified working on ASIAIR hardware with the stock bcmdhd driver (2026-08-09 live test, `AP-ENABLED` at 5180 MHz). If your regulatory domain disallows it, switch the profile to 2.4 GHz (`band=bg`, `channel=6`) in `/etc/NetworkManager/system-connections/openastro-ap.nmconnection`, or use the AlpacaBridge web portal's WiFi card.
+> The hotspot uses 5 GHz channel 36 (matching the other AraOS boards), verified working on ASIAIR hardware with the stock bcmdhd driver (2026-08-09 live test, `AP-ENABLED` at 5180 MHz). If your regulatory domain disallows it, switch the profile to 2.4 GHz (`band=bg`, `channel=6`) in `/etc/NetworkManager/system-connections/openastro-ap.nmconnection`, or use the AlpacaBridge web portal's WiFi card.
 
 ### Restore Stock Firmware
 
@@ -168,7 +168,7 @@ sudo scripts/flash-rootfs
 | `scripts/install` | **Full installer** - jailbreak, backup, download, flash. Use `--flash-only` to skip jailbreak/backup |
 | `scripts/jailbreak` | Enable SSH on a stock ASIAIR (network, no physical access) |
 | `scripts/backup` | Backup ASIAIR eMMC over SSH |
-| `scripts/flash-all` | Full flash: restore stock boot chain + write OpenAstro Linux rootfs |
+| `scripts/flash-all` | Full flash: restore stock boot chain + write AraOS rootfs |
 | `scripts/flash-rootfs` | Flash rootfs image to p7 only |
 | `scripts/restore-stock` | Restore stock rootfs, or `--full` for complete recovery |
 | `scripts/reset-device` | Reboot the device via USB |
