@@ -1,13 +1,39 @@
 # OpenAstro Linux Changelog
 
-<img src="https://www.openastro.net/wp-content/uploads/2026/04/OpenAstro_logo.png" alt="AlpacaBridge logo" width="420">
+<img src="docs/araos-logo.png" alt="AraOS logo" width="240">
 
 All notable changes to OpenAstro Linux (rk-flashtool) will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and releases are versioned by date (`vYYYY.MM.DD`). From v2026.12.10 on, every OpenAstro device image
+(Raspberry Pi, ToupTek StellaVita, ZWO ASIAIR Pro, ZWO ASIAIR Plus CM4 and RK3568, Orange Pi 4 Pro,
+Orange Pi 6 Plus) is released together under the same version.
 
 ## [Unreleased]
+
+### Changed
+- **AlpacaBridge pinned to 5.0.2** (was unpinned; the v1.2 image shipped 3.5.1). `rootfs-setup.sh` installs `alpacabridge=$ALPACABRIDGE_VERSION` (default `5.0.2`) so rebuilds are reproducible; set `ALPACABRIDGE_VERSION=` (empty) for the latest from apt.openastro.net. Upgrading an installed unit to 5.0.2 was verified on ASIAIR Plus hardware on 2026-11-24 (service active, portal on :6800).
+
+### Fixed
+- **Bluetooth** (`scripts/build/rootfs-setup.sh`): the image shipped without BlueZ, although the BCM4345C5 firmware and the kernel's HCI UART drivers were already in it, so the AP6256's Bluetooth never came up.
+  - `bluez` is in the debootstrap `--include` list (plus a safety-net install), and `bluetooth.service` is enabled explicitly.
+  - Each unit gets its own stable Bluetooth address from `openastro-bt-addr` (derived from the eMMC CID) instead of Broadcom's shared default 43:45:C5:00:1F:AC.
+  - Stock kernel: new `openastro-bt-attach.service`. The 4.19 device tree has no serdev node under the BT UART, so the service powers the chip through Rockchip's `bt_default` rfkill switch and runs `hciattach /dev/ttyS1 bcm43xx 1500000 flow`, which loads `/lib/firmware/BCM4345C5.hcd`. Retries up to 5 times, power-cycling the chip each time.
+  - Mainline kernel: hci_bcm attaches the chip from the device tree, but btbcm leaves a controller with the default address unconfigured. `openastro-bt-addr.service` sets the per-unit address when hci0 appears.
+- **`openastro.local` did not resolve** (`scripts/build/rootfs-setup.sh`): the image shipped no mDNS responder, although the README and the flash scripts told users to connect to `openastro.local`.
+  - `avahi-daemon` is in the debootstrap `--include` list (plus a safety-net install) and enabled. It answers on every interface, hotspot included.
+  - New `openastro-hostname-sync.path`/`.service` (`scripts/build/openastro-hostname-sync`): avahi reads the hostname only at startup, so after a rename (AlpacaBridge app, `hostnamectl`) the unit kept answering to the old name until a reboot. When `/etc/hostname` changes, the service points `127.0.1.1` in `/etc/hosts` at the new name and restarts avahi, so `<new-name>.local` answers within seconds. Tested on hardware in both directions.
+  - README: one connection section (hotspot `172.24.1.1`, `openastro.local` or the router-assigned IP on a network, `.lan` only with routers that register names). Dropped the claim that `openastro.lan` works from the hotspot: it resolved only by forwarding to an upstream router that knew the name.
+
+## [v2026.12.10] - 2026-12-10
+
+First release under the shared OpenAstro device version. It also covers the v1.1 and v1.2 changes below,
+which were released without their own changelog entries.
+
+### Changed
+- **AlpacaBridge 6.0.1** preinstalled (up from 3.5.1). See the AlpacaBridge 6.0.0 notes before upgrading a working rig.
+- **Release versioning** moves from `v1.x` to the shared date version. The installer's offline fallback tag
+  (`RELEASE_FALLBACK_TAG` in `scripts/lib/release.sh`) is now `v2026.12.10`, up from `v1.1`.
 
 ### Added
 - **Standard OpenAstro system layer** (`scripts/build/rootfs-setup.sh`), aligning the ASIAIR image with the other OpenAstro boards:
@@ -24,21 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Stock nvram `ccode=DE` replaced with `ccode=US` in both firmware locations (DE disallows 5 GHz ch 149-165); the installer's country prompt now also patches nvram `ccode` to match the chosen country.
 
 ### Changed
-- **AlpacaBridge pinned to 5.0.2** (was unpinned; the v1.2 image shipped 3.5.1). `rootfs-setup.sh` installs `alpacabridge=$ALPACABRIDGE_VERSION` (default `5.0.2`) so rebuilds are reproducible; set `ALPACABRIDGE_VERSION=` (empty) for the latest from apt.openastro.net. Upgrading an installed unit to 5.0.2 was verified on ASIAIR Plus hardware on 2026-11-24 (service active, portal on :6800).
 - **Hostname is now `openastro`** (was `astro`); connect with `ssh astro@openastro.local`.
 - **SSH root login disabled**; use `astro` + sudo.
 - **Hotspot aligned with the OpenAstro fleet defaults**: 5 GHz channel 36, unit pinned at 172.24.1.1/24, autoconnect-priority -10 with unlimited retries (`autoconnect-retries=0` means "retry forever" in NetworkManager), keeping the AP profile as an always-available fallback. The installer prompt now defaults to SSID `OpenAstro-XXXX` and password `12345678` on empty input instead of requiring custom values. 5 GHz AP mode on the stock bcmdhd driver was validated on hardware 2026-08-09 (AP-ENABLED at 5180 MHz).
 
 ### Fixed
-- **Bluetooth** (`scripts/build/rootfs-setup.sh`): the image shipped without BlueZ, although the BCM4345C5 firmware and the kernel's HCI UART drivers were already in it, so the AP6256's Bluetooth never came up.
-  - `bluez` is in the debootstrap `--include` list (plus a safety-net install), and `bluetooth.service` is enabled explicitly.
-  - Each unit gets its own stable Bluetooth address from `openastro-bt-addr` (derived from the eMMC CID) instead of Broadcom's shared default 43:45:C5:00:1F:AC.
-  - Stock kernel: new `openastro-bt-attach.service`. The 4.19 device tree has no serdev node under the BT UART, so the service powers the chip through Rockchip's `bt_default` rfkill switch and runs `hciattach /dev/ttyS1 bcm43xx 1500000 flow`, which loads `/lib/firmware/BCM4345C5.hcd`. Retries up to 5 times, power-cycling the chip each time.
-  - Mainline kernel: hci_bcm attaches the chip from the device tree, but btbcm leaves a controller with the default address unconfigured. `openastro-bt-addr.service` sets the per-unit address when hci0 appears.
-- **`openastro.local` did not resolve** (`scripts/build/rootfs-setup.sh`): the image shipped no mDNS responder, although the README and the flash scripts told users to connect to `openastro.local`.
-  - `avahi-daemon` is in the debootstrap `--include` list (plus a safety-net install) and enabled. It answers on every interface, hotspot included.
-  - New `openastro-hostname-sync.path`/`.service` (`scripts/build/openastro-hostname-sync`): avahi reads the hostname only at startup, so after a rename (AlpacaBridge app, `hostnamectl`) the unit kept answering to the old name until a reboot. When `/etc/hostname` changes, the service points `127.0.1.1` in `/etc/hosts` at the new name and restarts avahi, so `<new-name>.local` answers within seconds. Tested on hardware in both directions.
-  - README: one connection section (hotspot `172.24.1.1`, `openastro.local` or the router-assigned IP on a network, `.lan` only with routers that register names). Dropped the claim that `openastro.lan` works from the hotspot: it resolved only by forwarding to an upstream router that knew the name.
 - **32 GB ASIAIR Plus**: `install`, `flash-all`, `flash-rootfs` and `restore-stock` wrote p7 (rootfs) and p6 (pi) at the 256 GB model's fixed sectors (0x1BD38000, 0x1BC38000), which are past the end of a 32 GB eMMC, so the rootfs write failed with "Write LBA failed!". They now write those partitions by GPT name (`rk-flashtool wlx rootfs` / `wlx pi`), which finds them on either model. Reported and diagnosed by a 32 GB owner.
 - **Installer no longer destroys an existing stock backup** (`scripts/install`)
   - Re-running the installer after flashing would re-run the backup against a

@@ -1,6 +1,6 @@
 dnl Copyright (C) 2017  Trevor Woerner <twoerner@gmail.com>
 
-AC_INIT([rk-flashtool], 1.32, [https://github.com/open-astro/rk-flashtool/issues], rk-flashtool)
+AC_INIT([rk-flashtool], 1.32, [https://github.com/open-astro/araos-zwo-asiair-plus-rk3568/issues], rk-flashtool)
 AC_PREREQ([2.68])
 AC_CONFIG_SRCDIR(src/main.cpp)
 AC_CONFIG_AUX_DIR(cfg)
