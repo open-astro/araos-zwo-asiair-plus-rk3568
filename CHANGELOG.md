@@ -16,6 +16,7 @@ Orange Pi 6 Plus) is released together under the same version.
 
 ### Fixed
 - **The system disk stayed at 4 GiB on a 7 GB partition** (`scripts/build/rootfs-setup.sh`): the image holds a 4 GiB filesystem and nothing made it bigger. The root line in `/etc/fstab` now has `x-systemd.growfs`, so systemd grows it to fill p7 on the first boot, as the SynLink image does. On a unit that is already installed, run `sudo resize2fs /dev/mmcblk0p7` once; see the README.
+- **Bluetooth adapter came up powered off** (`scripts/build/rootfs-setup.sh`): BlueZ leaves `AutoEnable` off by default, so on a fresh unit `hci0` booted `Powered: no` even though the BCM4345C5 chip and `BCM4345C5.hcd` firmware load fine (verified on mainline 6.18.43 hardware on 2026-12-25). `main.conf` now sets `AutoEnable=true` so the controller powers on at boot. On an installed unit, uncomment `AutoEnable=true` under `[Policy]` in `/etc/bluetooth/main.conf`.
 
 ## [v2026.12.19] - 2026-12-19
 
