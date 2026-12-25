@@ -88,11 +88,13 @@ ff02::2		ip6-allrouters
 EOF
 
 # --- fstab (stock partition layout) ---
+# x-systemd.growfs: rootfs-image.sh makes a 4 GiB filesystem, written raw into
+# the 7 GB p7; systemd-growfs-root resizes it online on first boot.
 cat > "$ROOTFS/etc/fstab" << 'EOF'
-# <file system>    <mount point>  <type>  <options>                        <dump> <pass>
-/dev/mmcblk0p7     /              ext4    defaults,noatime                 0      1
-/dev/mmcblk0p8     none           swap    sw                               0      0
-/dev/mmcblk0p5     /mnt/data      vfat    uid=1000,gid=1000,nofail,noauto  0      0
+# <file system>    <mount point>  <type>  <options>                          <dump> <pass>
+/dev/mmcblk0p7     /              ext4    defaults,noatime,x-systemd.growfs  0      1
+/dev/mmcblk0p8     none           swap    sw                                 0      0
+/dev/mmcblk0p5     /mnt/data      vfat    uid=1000,gid=1000,nofail,noauto    0      0
 EOF
 mkdir -p "$ROOTFS/mnt/data"
 

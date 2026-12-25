@@ -11,6 +11,9 @@ Orange Pi 6 Plus) is released together under the same version.
 
 ## [Unreleased]
 
+### Fixed
+- **The system disk stayed at 4 GiB on a 7 GB partition** (`scripts/build/rootfs-setup.sh`): the image holds a 4 GiB filesystem and nothing made it bigger. The root line in `/etc/fstab` now has `x-systemd.growfs`, so systemd grows it to fill p7 on the first boot, as the SynLink image does. On a unit that is already installed, run `sudo resize2fs /dev/mmcblk0p7` once; see the README.
+
 ## [v2026.12.19] - 2026-12-19
 
 Released with every other AraOS device image under the shared version. The installer's offline
