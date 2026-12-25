@@ -414,6 +414,23 @@ if ! chroot "$ROOTFS" dpkg -s bluez >/dev/null 2>&1; then
         || echo "WARNING: could not install bluez - Bluetooth will not work."
 fi
 chroot "$ROOTFS" /bin/bash -c "systemctl enable bluetooth" || true
+
+# Power the controller on automatically at boot. BlueZ leaves the adapter down
+# until userspace powers it (AutoEnable defaults off in [Policy]), so on a fresh
+# unit hci0 comes up "Powered: no" even though the chip and firmware are fine.
+# Force AutoEnable=true, tolerating whatever form the stock main.conf ships.
+BT_CONF="$ROOTFS/etc/bluetooth/main.conf"
+if [ -f "$BT_CONF" ]; then
+    if grep -qE '^[[:space:]]*#?[[:space:]]*AutoEnable[[:space:]]*=' "$BT_CONF"; then
+        sed -i -E 's/^[[:space:]]*#?[[:space:]]*AutoEnable[[:space:]]*=.*/AutoEnable=true/' "$BT_CONF"
+    elif grep -qE '^\[Policy\]' "$BT_CONF"; then
+        sed -i '/^\[Policy\]/a AutoEnable=true' "$BT_CONF"
+    else
+        printf '\n[Policy]\nAutoEnable=true\n' >> "$BT_CONF"
+    fi
+    echo "  Bluetooth AutoEnable=true (controller powers on at boot)"
+fi
+
 install -m 755 "$REPODIR/scripts/build/openastro-bt-addr" \
     "$ROOTFS/usr/local/sbin/openastro-bt-addr"
 
