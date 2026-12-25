@@ -88,4 +88,7 @@ sudo ./rk-flashtool wlx rootfs asiair-backup/20260423_p7_rootfs.bin
 sudo ./rk-flashtool rd
 ```
 
-After reboot the device should boot stock ZWO firmware. SSH requires jailbreak (`scripts/jailbreak`).
+After reboot the device should boot stock ZWO firmware. (This manual path uses
+Loader mode and rk-flashtool directly; the normal `scripts/restore-stock` does
+the same over Maskrom/UMS.) Stock firmware keeps SSH closed - AraOS does not
+rely on it.
