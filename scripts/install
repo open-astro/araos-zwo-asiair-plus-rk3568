@@ -1,443 +1,194 @@
 #!/bin/bash
-set -e
-
-# Everything below needs root (raw USB flashing, loop-mounting the image).
-if [ "$(id -u)" -ne 0 ]; then
-    echo "ERROR: this script must be run as root:" >&2
-    echo "  sudo $0 $*" >&2
-    exit 1
-fi
-
-# OpenAstro Linux Installer
-# One-script setup: jailbreak → backup → download image → flash rootfs.
 #
-# Only replaces partition 7 (rootfs). The stock boot chain is never touched.
+# ASIAIR Plus (RK3568) - install AraOS (mainline 6.18 kernel + Debian)
+#
+# Writes the AraOS kernel boot image to p3 (boot) and the AraOS Debian rootfs
+# to p7 (rootfs), over the stock U-Boot's USB disk (UMS) mode (Maskrom ->
+# UMS boot-mode loader -> "ums mmc 0"; see tools/ums-bootmode/README.md).
+# The bootloader, U-Boot, /home (p6), the 222 GB data partition (p5) and swap
+# are never written. No jailbreak, no SSH, no password.
+#
+#   1. downloads the AraOS release images (or uses --boot/--rootfs), checks
+#      them, sets up the WiFi hotspot in a copy of the rootfs
+#   2. waits for the ASIAIR in Maskrom, switches it to USB disk mode, checks
+#      the partition layout is the stock ASIAIR one
+#   3. if there's no stock backup yet and the unit still runs the stock
+#      firmware, backs it up first (same session) - your only way back
+#   4. writes p3 and p7, reading each back to verify it
 #
 # Usage:
-#   sudo scripts/install              # full: jailbreak + backup + download + flash
-#   sudo scripts/install --flash-only # skip jailbreak/backup (already have a backup)
-#   sudo scripts/install --rebackup   # force a fresh backup even if one exists
-#   sudo scripts/install --no-wifi    # skip the WiFi hotspot setup (wired only)
+#   sudo scripts/install [options]
 #
-# An existing stock backup is never overwritten unless --rebackup is given, so
-# re-running after flashing can't destroy your only path back to stock.
-# The hotspot (on by default) can also be skipped with OPENASTRO_WIFI=no, or
-# customized via OPENASTRO_SSID / OPENASTRO_PSK / OPENASTRO_COUNTRY.
+# Options:
+#   --release TAG      install this release (default: the newest, pre-releases
+#                      included; downloaded once into <repo>/images)
+#   --boot IMG         use this boot image instead of a release (needs --rootfs)
+#   --rootfs IMG       use this rootfs image instead of a release (needs --boot)
+#                      e.g. your own build from scripts/build/mainline-boot-image.sh
+#                      and scripts/build/rootfs-image.sh
+#   --backup-dir DIR   where backups live (default: <repo>/asiair-backup)
+#   --skip-backup      don't back up even if there's no backup (not recommended)
+#   --no-wifi          don't set up the WiFi hotspot (same as OPENASTRO_WIFI=no)
+#   --timeout SECS     how long to wait for the device each time (default 600)
+#   -y, --yes          don't ask for confirmation
+#   -h, --help         show this help
+#
+# WiFi hotspot (on by default, like the other OpenAstro boards): SSID
+# OpenAstro-XXXX, password 12345678, country US. Customize with
+# OPENASTRO_SSID / OPENASTRO_PSK / OPENASTRO_COUNTRY (see scripts/lib/wifi.sh).
+
+set -euo pipefail
 
 REPODIR="$(cd "$(dirname "$0")/.." && pwd)"
-TOOL="$REPODIR/rk-flashtool"
+# shellcheck source=lib/asiair.sh
+. "$REPODIR/scripts/lib/asiair.sh"
 # shellcheck source=lib/wifi.sh
 . "$REPODIR/scripts/lib/wifi.sh"
-BACKUP_DIR="$REPODIR/asiair-backup"
-JAILBREAK_DIR="$REPODIR/jailbreak"
-IMAGES_DIR="$REPODIR/images"
 # shellcheck source=lib/release.sh
 . "$REPODIR/scripts/lib/release.sh"
-resolve_release "$IMAGES_DIR"
-CLEANUP_TMP=""
-FLASH_ONLY=false
-REBACKUP=false
+
+BOOT_IMG=""
+ROOTFS_IMG=""
+RELEASE="${OPENASTRO_RELEASE:-}"
+IMAGES_DIR="$REPODIR/images"
+BACKUP_DIR="$REPODIR/asiair-backup"
+SKIP_BACKUP=0
+
+usage() { sed -n '/^# Usage:/,/^$/{s/^# \{0,1\}//;p}' "$0"; }
+
 while [ $# -gt 0 ]; do
     case "$1" in
-        --flash-only) FLASH_ONLY=true; shift ;;
-        --rebackup)   REBACKUP=true; shift ;;
-        --no-wifi)    export OPENASTRO_WIFI=no; shift ;;
-        *) break ;;
+        --boot)        BOOT_IMG="${2:?--boot needs a file}"; shift 2 ;;
+        --rootfs)      ROOTFS_IMG="${2:?--rootfs needs a file}"; shift 2 ;;
+        --release)     RELEASE="${2:?--release needs a tag}"; shift 2 ;;
+        --backup-dir)  BACKUP_DIR="${2:?--backup-dir needs a directory}"; shift 2 ;;
+        --skip-backup) SKIP_BACKUP=1; shift ;;
+        --no-wifi)     export OPENASTRO_WIFI=no; shift ;;
+        --timeout)     TIMEOUT="${2:?--timeout needs seconds}"; shift 2 ;;
+        -y|--yes)      ASSUME_YES=1; shift ;;
+        -h|--help)     usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+if [ -n "$BOOT_IMG$ROOTFS_IMG" ]; then
+    { [ -n "$BOOT_IMG" ] && [ -n "$ROOTFS_IMG" ]; } \
+        || { echo "--boot and --rootfs go together: give both, or neither for a release" >&2; exit 2; }
+    [ -z "$RELEASE" ] || { echo "--release can't be combined with --boot/--rootfs" >&2; exit 2; }
+fi
+need_root "$@"
 
-trap 'rm -f "$CLEANUP_TMP"' EXIT
-
-# --- Helpers ---
-
-prompt_continue() {
-    echo ""
-    read -rp "$1 [Y/n] " answer
-    case "$answer" in
-        [nN]*) echo "Aborted."; exit 0 ;;
-    esac
+WORK=""; BACKUP_PARTIAL=""; ROOTFS_COPY=""; FETCHING=""
+cleanup() {
+    local rc=$?
+    [ -n "$BACKUP_PARTIAL" ] && [ -e "$BACKUP_PARTIAL" ] && rm -f "$BACKUP_PARTIAL"
+    [ -n "$ROOTFS_COPY" ] && rm -f "$ROOTFS_COPY"
+    [ -n "$WORK" ] && rm -rf "$WORK"
+    if [ -n "$FETCHING" ] && [ -d "$IMAGES_DIR" ]; then give_back "$IMAGES_DIR"; fi
+    return $rc
 }
+trap cleanup EXIT
+trap 'echo; die "interrupted"' INT TERM
 
-prompt_wait() {
-    echo ""
-    read -rp "$1 [Press Enter when ready] " _
-}
+echo
+echo "${BOLD}AraOS installer for the ASIAIR Plus (RK3568)${RST}"
 
-# --- Preflight ---
+# ------------------------------------------------------------ 1. images ---
 
-if [ ! -x "$TOOL" ]; then
-    echo "rk-flashtool not found. Build it first:"
-    echo "  ./autogen.sh && ./configure && make"
-    exit 1
+check_deps   # curl + xz for the download; build tools for rk-flashtool
+
+if [ -z "$BOOT_IMG" ]; then
+    step "Getting the AraOS release"
+    [ -z "$RELEASE" ] || export OPENASTRO_RELEASE="$RELEASE"
+    resolve_release "$IMAGES_DIR"
+    FETCHING=1
+    fetch_release_images "$IMAGES_DIR" || die "could not get the release images"
+    FETCHING=""
+    [ "$RELEASE_FLAVOR" = mainline ] && [ -n "$BOOT_IMG" ] || die \
+        "release $RELEASE_TAG has no mainline (6.18) kernel image.
+    This installer writes the mainline kernel + Debian rootfs. Either pin a
+    mainline release with --release, or build your own and pass
+    --boot <boot.img> --rootfs <rootfs.img[.gz]>."
 fi
 
-if $FLASH_ONLY; then
-    echo ""
-    echo "========================================"
-    echo "  OpenAstro Linux Installer (flash only)"
-    echo "========================================"
-    echo ""
-    echo "Skipping jailbreak and backup."
-    echo "This will download the image and flash partition 7 only."
-    echo ""
-    prompt_continue "Ready to begin?"
-else
-    echo ""
-    echo "========================================"
-    echo "  OpenAstro Linux Installer for ASIAIR"
-    echo "========================================"
-    echo ""
-    echo "This script will:"
-    echo "  1. Jailbreak your ASIAIR to enable SSH"
-    echo "  2. Backup all partitions over SSH"
-    echo "  3. Download the OpenAstro Linux image"
-    echo "  4. Flash the rootfs (partition 7 only)"
-    echo ""
-    echo "The stock boot chain is never modified."
-    echo "Your ASIAIR must be powered on and connected"
-    echo "to the same network as this computer."
-    echo ""
+step "Checking the images"
+[ -f "$BOOT_IMG" ]   || die "boot image not found: $BOOT_IMG"
+[ -f "$ROOTFS_IMG" ] || die "rootfs image not found: $ROOTFS_IMG"
+[ "$(head -c 8 "$BOOT_IMG")" = "ANDROID!" ] || die "$BOOT_IMG is not an Android boot image"
+[ "$(stat -L -c %s "$BOOT_IMG")" -le $((BOOT_SECTORS * 512)) ] || die "$BOOT_IMG is larger than p3 (64 MiB)"
+ok "boot:   $BOOT_IMG ($(du -h "$BOOT_IMG" | cut -f1))"
+ok "rootfs: $ROOTFS_IMG ($(du -h "$ROOTFS_IMG" | cut -f1))"
 
-    # Check prerequisites for jailbreak/backup
-    MISSING=""
-    if ! command -v python3 >/dev/null 2>&1; then
-        MISSING="$MISSING  python3 (run: sudo apt install python3)\n"
-    fi
-    if ! command -v sshpass >/dev/null 2>&1; then
-        MISSING="$MISSING  sshpass (run: sudo apt install sshpass)\n"
-    fi
+find_flashtool
+build_ums_loader
 
-    if [ -n "$MISSING" ]; then
-        echo "Missing prerequisites:"
-        echo -e "$MISSING"
-        exit 1
-    fi
+# The rootfs is written from a decompressed, WiFi-configured copy, so the
+# release image stays untouched and a .img.gz is handled in one place.
+step "Preparing the rootfs (decompress + WiFi hotspot)"
+COPY_DIR="$(pick_workdir "$ROOTFS_IMG")" || die "need ~7.5 GB free for a working copy of the rootfs (set TMPDIR)"
+ROOTFS_COPY="$(mktemp "$COPY_DIR/asiair-rootfs-XXXXXX.img")"
+case "$ROOTFS_IMG" in
+    *.gz) info "decompressing $(basename "$ROOTFS_IMG")..."
+          gunzip -c "$ROOTFS_IMG" > "$ROOTFS_COPY" || die "decompression failed (out of space?)" ;;
+    *)    cp --sparse=always "$ROOTFS_IMG" "$ROOTFS_COPY" ;;
+esac
+[ "$(stat -L -c %s "$ROOTFS_COPY")" -le $((ROOTFS_SECTORS * 512)) ] || die "the rootfs is larger than p7 (7 GiB)"
+[ "$(blkid -o value -s TYPE "$ROOTFS_COPY")" = ext4 ] \
+    && [ "$(blkid -o value -s LABEL "$ROOTFS_COPY")" = rootfs ] \
+    || die "$ROOTFS_IMG is not an AraOS rootfs (ext4 labelled 'rootfs')"
+configure_wifi_in_image "$ROOTFS_COPY" || die "WiFi setup failed; nothing was written."
+ok "rootfs ready"
 
-    prompt_continue "Ready to begin?"
+# ------------------------------------------------------- 2. the device ---
 
-    # ============================================================
-    # Step 1: Jailbreak
-    # ============================================================
+enter_ums
+check_layout "$UMS_DEV"
+KIND="$(rootfs_kind "$UMS_DEV")"
+info "rootfs on the unit now: $KIND"
 
-    echo ""
-    echo "========================================"
-    echo "  Step 1/4 - Jailbreak"
-    echo "========================================"
-    echo ""
-    echo "Enabling SSH on your ASIAIR via the OTA update mechanism."
-    echo ""
+# ------------------------------------------------------------ 3. backup ---
 
-    python3 "$JAILBREAK_DIR/run_jailbreak.py" "$@"
-
-    echo ""
-    echo "Waiting for SSH to come up..."
-    sleep 5
-
-    ASIAIR_IP=""
-    PASS="${ASIAIR_PASS:-raspberry}"
-    SSH_CMD="sshpass -p $PASS ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5"
-
-    for host in asiair 192.168.88.1; do
-        if $SSH_CMD "pi@$host" 'echo ok' >/dev/null 2>&1; then
-            ASIAIR_IP="$host"
-            break
-        fi
-    done
-
-    if [ -z "$ASIAIR_IP" ]; then
-        echo ""
-        echo "Could not auto-detect ASIAIR SSH address."
-        read -rp "Enter the ASIAIR IP address: " ASIAIR_IP
-        if ! $SSH_CMD "pi@$ASIAIR_IP" 'echo ok' >/dev/null 2>&1; then
-            echo "Cannot connect to pi@$ASIAIR_IP via SSH."
-            exit 1
-        fi
-    fi
-
-    echo "SSH connected to pi@$ASIAIR_IP"
-
-    # ============================================================
-    # Step 2: Backup
-    # ============================================================
-
-    echo ""
-    echo "========================================"
-    echo "  Step 2/4 - Backup"
-    echo "========================================"
-    echo ""
-    echo "Streaming all ASIAIR partitions over SSH."
-    echo "This will take several minutes (~7.7 GB)."
-    echo ""
-    echo "This backup is your ONLY way to restore stock firmware."
-    echo "ZWO does not distribute firmware images."
-    echo ""
-
-    REMOTE="pi@$ASIAIR_IP"
-    DATE=$(date +%Y%m%d)
-    DEVICE="/dev/mmcblk0"
-
+if [ "$SKIP_BACKUP" = 1 ]; then
+    warn "--skip-backup: installing without a backup"
+elif EXISTING="$(find_stock_backup "$BACKUP_DIR")"; then
+    ok "verified stock backup kept: $(basename "$EXISTING")_* (not overwritten)"
+elif [ "$KIND" = stock ]; then
+    info "No verified stock backup in $BACKUP_DIR, and this unit runs the stock firmware."
+    info "Backing it up first: it is the only way back to stock."
     mkdir -p "$BACKUP_DIR"
-
-    # Protect an existing stock backup. Once OpenAstro Linux has been flashed,
-    # the device is no longer stock - re-backing up here would capture the
-    # modified rootfs and (because restore-stock picks the most recent file)
-    # shadow the only good stock backup. Skip unless --rebackup is given.
-    EXISTING_BACKUP="$(ls -1t "$BACKUP_DIR"/*_p7_rootfs.bin 2>/dev/null | head -1)"
-    EXISTING_SIZE=0
-    [ -n "$EXISTING_BACKUP" ] && EXISTING_SIZE="$(stat -c%s "$EXISTING_BACKUP" 2>/dev/null || echo 0)"
-
-    if [ "$EXISTING_SIZE" -ge 1000000000 ] && ! $REBACKUP; then
-        echo "An existing stock backup was found:"
-        echo "  $EXISTING_BACKUP ($(du -h "$EXISTING_BACKUP" | cut -f1))"
-        echo ""
-        echo "Skipping backup to protect it. The device may no longer be stock,"
-        echo "and re-running the backup could overwrite your only way back to"
-        echo "stock firmware."
-        echo ""
-        echo "To force a fresh backup anyway, re-run with: --rebackup"
-        DO_BACKUP=false
-    else
-        DO_BACKUP=true
-    fi
-
-    ok_count=0
-    fail_count=0
-
-    pull_backup() {
-        local desc="$1"
-        local remote_cmd="$2"
-        local local_file="$BACKUP_DIR/${DATE}_${3}"
-        local tmp_file="${local_file}.partial"
-
-        echo "  $desc..."
-        # Write to a temp file first so a failed transfer can never truncate an
-        # existing good backup; only move into place once the dd succeeds.
-        if $SSH_CMD "$REMOTE" "echo $PASS | sudo -S $remote_cmd" > "$tmp_file" 2>/dev/null; then
-            mv -f "$tmp_file" "$local_file"
-            local size
-            size=$(du -h "$local_file" | cut -f1)
-            echo "    $size - OK"
-            ok_count=$((ok_count + 1))
-        else
-            rm -f "$tmp_file"
-            echo "    FAILED"
-            fail_count=$((fail_count + 1))
-        fi
-    }
-
-    if $DO_BACKUP; then
-    pull_backup "Bootloader (sectors 0-16383)" \
-        "dd if=$DEVICE bs=512 count=16384 2>/dev/null" \
-        "bootloader_pre_partition.bin"
-
-    pull_backup "p1 - U-Boot (4 MB)" \
-        "dd if=${DEVICE}p1 bs=4M 2>/dev/null" \
-        "p1_uboot.bin"
-
-    pull_backup "p2 - misc (4 MB)" \
-        "dd if=${DEVICE}p2 bs=4M 2>/dev/null" \
-        "p2_misc.bin"
-
-    pull_backup "p3 - Boot image (64 MB)" \
-        "dd if=${DEVICE}p3 bs=4M 2>/dev/null" \
-        "p3_boot.bin"
-
-    pull_backup "p4 - Recovery (32 MB)" \
-        "dd if=${DEVICE}p4 bs=4M 2>/dev/null" \
-        "p4_recovery.bin"
-
-    pull_backup "p6 - /home/pi (512 MB)" \
-        "dd if=${DEVICE}p6 bs=4M 2>/dev/null" \
-        "p6_pi.bin"
-
-    echo ""
-    echo "  p7 - Rootfs (7 GB) - this will take a few minutes..."
-    pull_backup "p7 - Rootfs" \
-        "dd if=${DEVICE}p7 bs=4M 2>/dev/null" \
-        "p7_rootfs.bin"
-
-    echo ""
-    if [ "$fail_count" -gt 0 ]; then
-        echo "WARNING: $fail_count backup(s) failed!"
-        echo "A complete backup is required to restore stock firmware later."
-        prompt_continue "Continue anyway?"
-    else
-        TOTAL=$(du -sh "$BACKUP_DIR" | cut -f1)
-        echo "Backup complete ($TOTAL). Saved to: $BACKUP_DIR"
-    fi
-    fi
-fi
-
-# ============================================================
-# Download OpenAstro Linux image
-# ============================================================
-
-if $FLASH_ONLY; then STEP="Step 1/2"; else STEP="Step 3/4"; fi
-
-echo ""
-echo "========================================"
-echo "  $STEP - Download OpenAstro Linux"
-echo "========================================"
-echo ""
-
-find_rootfs() {
-    local paths=("$IMAGES_DIR/astrolinux-trixie-rk3568-$RELEASE_TAG" "$(dirname "$REPODIR")/asiair-image/rootfs-stock")
-    for p in "${paths[@]}"; do
-        for ext in .img .img.gz; do
-            [ -f "${p}${ext}" ] && echo "${p}${ext}" && return 0
-        done
-    done
-    return 0
-}
-
-ROOTFS_IMG="$(find_rootfs)"
-
-if [ -z "$ROOTFS_IMG" ]; then
-    if ! command -v wget >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1; then
-        echo "ERROR: wget or curl is required to download the image."
-        echo "  sudo apt install wget curl"
-        exit 1
-    fi
-    echo "Downloading OpenAstro Linux image..."
-    echo "  $RELEASE_URL"
-    echo ""
-    mkdir -p "$IMAGES_DIR"
-    local_dest="$IMAGES_DIR/astrolinux-trixie-rk3568-$RELEASE_TAG.img.gz"
-    # Download to .part and rename on success so an interrupted download
-    # can never be mistaken for a complete cached image.
-    if command -v wget >/dev/null 2>&1; then
-        wget -O "$local_dest.part" "$RELEASE_URL" || { rm -f "$local_dest.part"; echo "Download failed."; exit 1; }
-    elif command -v curl >/dev/null 2>&1; then
-        curl -fL -o "$local_dest.part" "$RELEASE_URL" || { rm -f "$local_dest.part"; echo "Download failed."; exit 1; }
-    else
-        echo "ERROR: wget or curl required."
-        exit 1
-    fi
-    mv "$local_dest.part" "$local_dest"
-    ROOTFS_IMG="$local_dest"
-    echo ""
-    echo "Downloaded: $(du -h "$ROOTFS_IMG" | cut -f1)"
+    AVAIL_KB="$(df -Pk "$BACKUP_DIR" | awk 'NR==2{print $4}')"
+    [ "$AVAIL_KB" -ge $(( 8 * 1024 * 1024 + 102400 )) ] \
+        || die "not enough space in $BACKUP_DIR for the backup (~8 GB); nothing was written."
+    do_backup "$UMS_DEV" "$BACKUP_DIR" 0
 else
-    echo "Found image: $ROOTFS_IMG ($(du -h "$ROOTFS_IMG" | cut -f1))"
+    warn "no verified stock backup in $BACKUP_DIR, and the unit is not running the stock firmware ($KIND)."
+    info "If you have a stock backup elsewhere, put it in $BACKUP_DIR first."
+    ask_yes "Install without a stock backup?" || die "stopped; nothing was written."
 fi
 
-# Decompress if needed
-if [[ "$ROOTFS_IMG" == *.gz ]]; then
-    WORKDIR="$(pick_workdir "$ROOTFS_IMG")" || {
-        echo "ERROR: need ~4.5 GB of free space to decompress the image, but"
-        echo "none of TMPDIR, the image directory, /var/tmp, or /tmp has enough."
-        echo "Free up space or set TMPDIR to a larger filesystem, then retry."
-        exit 1
-    }
-    echo "Decompressing $(basename "$ROOTFS_IMG") into $WORKDIR..."
-    TMPIMG="$(mktemp "$WORKDIR/astrolinux-rootfs-XXXXXX.img")"
-    CLEANUP_TMP="$TMPIMG"
-    gunzip -c "$ROOTFS_IMG" > "$TMPIMG" || {
-        echo "ERROR: decompression failed (out of space?)."
-        exit 1
-    }
-    ROOTFS_IMG="$TMPIMG"
-    echo "Done ($(du -h "$ROOTFS_IMG" | cut -f1))."
-fi
+# ------------------------------------------------------------- 4. write ---
 
-# ============================================================
-# Optional: configure WiFi in the image before flashing
-# ============================================================
+step "Ready to write AraOS"
+info "p3 boot   <- $(basename "$BOOT_IMG")"
+info "p7 rootfs <- $(basename "$ROOTFS_IMG") (+ WiFi settings)"
+info "The bootloader, U-Boot, /home (p6), the data partition and swap are not touched."
+ask_yes "Write AraOS to the ASIAIR now?" || die "stopped; nothing was written."
 
-configure_wifi_in_image "$ROOTFS_IMG" || {
-    echo "WiFi setup failed; aborting before flash."
-    exit 1
-}
+BOOT_NODE="$(part_by_name "$UMS_DEV" "$BOOT_NAME")"     || die "no boot (p3) partition"
+ROOTFS_NODE="$(part_by_name "$UMS_DEV" "$ROOTFS_NAME")" || die "no rootfs (p7) partition"
 
-# ============================================================
-# Step 4: Flash rootfs only
-# ============================================================
+step "Writing the kernel boot image to p3"
+write_verified "$BOOT_IMG" "$BOOT_NODE" 0
+step "Writing the AraOS rootfs to p7 (a few minutes)"
+write_verified "$ROOTFS_COPY" "$ROOTFS_NODE" 0
 
-if $FLASH_ONLY; then STEP="Step 2/2"; else STEP="Step 4/4"; fi
+leave_ums "$UMS_DEV"
+cat <<EOF
 
-echo ""
-echo "========================================"
-echo "  $STEP - Flash Rootfs"
-echo "========================================"
-echo ""
-echo "Now you need to put the ASIAIR into Loader mode:"
-echo ""
-echo "  1. Power off the ASIAIR completely"
-echo "  2. Connect USB-C cable between ASIAIR and this PC"
-echo "  3. Hold the reset button while powering on"
+${BOLD}AraOS is installed.${RST} After the power-cycle (first boot takes about a minute):
 
-prompt_wait "Press Enter when the ASIAIR is in Loader mode"
+  Hostname: openastro   (ssh astro@openastro.local)
+  User:     astro / astro   - change it:  passwd
+  WiFi:     hotspot as set above; or plug a USB Ethernet adapter into a USB-A port
 
-while true; do
-    echo ""
-    echo "Detecting device..."
-
-    RETRIES=0
-    while ! $TOOL ld 2>/dev/null | grep -q "Loader\|Maskrom"; do
-        RETRIES=$((RETRIES + 1))
-        if [ "$RETRIES" -ge 30 ]; then
-            echo ""
-            echo "No device found after 30 seconds."
-            echo "Check that the USB-C cable is connected and the device is in Loader mode."
-            prompt_wait "Press Enter to try again"
-            RETRIES=0
-            continue
-        fi
-        sleep 1
-    done
-    break
-done
-
-MODE=$($TOOL ld 2>/dev/null | grep -o "Loader\|Maskrom")
-echo "Device found in $MODE mode."
-
-# If in Maskrom, load DDR/SPL first
-if [ "$MODE" = "Maskrom" ]; then
-    LOADER=""
-    if [ -f "$REPODIR/blobs/rk356x_spl_loader_v1.23.114.bin" ]; then
-        LOADER="$REPODIR/blobs/rk356x_spl_loader_v1.23.114.bin"
-    fi
-    if [ -z "$LOADER" ]; then
-        echo "Loader blob not found. Cannot proceed in Maskrom mode."
-        exit 1
-    fi
-    echo "Loading DDR/SPL..."
-    $TOOL db "$LOADER"
-    sleep 2
-fi
-
-SIZE=$(du -h "$ROOTFS_IMG" | cut -f1)
-echo ""
-echo "Flashing OpenAstro Linux rootfs to partition 7 ($SIZE)..."
-echo "This may take several minutes over USB..."
-echo ""
-
-$TOOL wlx rootfs "$ROOTFS_IMG" || {
-    echo ""
-    echo "ERROR: Rootfs write failed."
-    echo "Try power cycling the ASIAIR and running: sudo scripts/flash-rootfs"
-    exit 1
-}
-
-echo ""
-echo "Resetting device..."
-$TOOL rd || true
-
-echo ""
-echo "========================================"
-echo "  OpenAstro Linux installed successfully!"
-echo "========================================"
-echo ""
-echo "  Hostname: astro"
-echo "  User:     astro"
-echo "  Password: astro"
-echo "  SSH:      enabled"
-echo ""
-echo "  Connect:  ssh astro@openastro.local"
-echo ""
-echo "  Change the default password immediately:"
-echo "    passwd"
-echo ""
-echo "  To restore stock firmware:"
-echo "    sudo scripts/restore-stock"
-echo ""
+  Back to the stock ZWO firmware:  sudo scripts/restore-stock
+EOF

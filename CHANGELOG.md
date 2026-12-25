@@ -11,6 +11,17 @@ Orange Pi 6 Plus) is released together under the same version.
 
 ## [Unreleased]
 
+### Changed
+- **Install/backup/restore now run over Maskrom + UMS boot-mode, not the jailbreak.** The whole eMMC is reached by putting the unit in Maskrom, sending a UMS boot-mode loader (`tools/ums-bootmode/`) so the stock U-Boot runs `ums mmc 0`, and reading/writing the resulting USB disk with `dd`. This sidesteps the maskrom rockusb loaders' 32 MiB read limit (which returned `0xCC` filler past it, so the rootfs could never be read back), and needs no network, SSH or password.
+  - New `scripts/lib/asiair.sh` holds the shared Maskrom/UMS helpers (ported from the Sky-Watcher SynLink's `synlink.sh`); `scripts/backup`, `scripts/install` and `scripts/restore-stock` are rewritten on top of it. `scripts/flash-all` and `scripts/flash-rootfs` stay as the legacy Loader-mode path.
+  - The UMS boot-mode loader built from this repo's `blobs/rk356x_spl_loader_v1.23.114.bin` is byte-identical (sha256 `5ca5b797…`) to the one proven on the SynLink (RK3566 and RK3568 share the SPL loader and PMU_GRF boot-mode register). The end-to-end UMS path is not yet exercised on an ASIAIR Plus; if no `2207:0010` USB disk appears after `db`, fall back to the Loader-mode recovery.
+- **Mainline Linux 6.18 kernel is now the default** (merged from `mainline-6.18`). AraOS installs the mainline kernel boot image to p3 and the Debian rootfs to p7; the stock bootloader and U-Boot are kept.
+- **Both eMMC models supported by the same scripts.** `check_layout` pins the fixed early partitions (p1-p4, p5 start) and the fixed p6/p7 sizes, and reads every offset from the live GPT, so the 256 GB and 32 GB layouts (rootfs at 0x1BD38000 vs 0x02938000) both validate; writes resolve partitions by GPT name. `restore-stock --full` refuses a backup whose GPT describes a different eMMC size. Verified on loopback against the real 256 GB GPT and a synthesized 32 GB layout, with malformed layouts rejected.
+- **AlpacaBridge pinned to 5.0.2** (was unpinned; the v1.2 image shipped 3.5.1). `rootfs-setup.sh` installs `alpacabridge=$ALPACABRIDGE_VERSION` (default `5.0.2`) so rebuilds are reproducible; set `ALPACABRIDGE_VERSION=` (empty) for the latest from apt.openastro.net. Upgrading an installed unit to 5.0.2 was verified on ASIAIR Plus hardware on 2026-11-24 (service active, portal on :6800).
+
+### Removed
+- **The jailbreak** (`jailbreak/`, `scripts/jailbreak`, and the installer's jailbreak + SSH-backup step). It is no longer needed now that backup and install run over Maskrom/UMS, and it bundled a third party's OTA payload. The upstream project remains at [open-astro/ASIAIRJailbreak](https://github.com/open-astro/ASIAIRJailbreak) for anyone who wants SSH on stock firmware.
+
 ### Fixed
 - **The system disk stayed at 4 GiB on a 7 GB partition** (`scripts/build/rootfs-setup.sh`): the image holds a 4 GiB filesystem and nothing made it bigger. The root line in `/etc/fstab` now has `x-systemd.growfs`, so systemd grows it to fill p7 on the first boot, as the SynLink image does. On a unit that is already installed, run `sudo resize2fs /dev/mmcblk0p7` once; see the README.
 
@@ -22,7 +33,9 @@ fallback tag (`RELEASE_FALLBACK_TAG` in `scripts/lib/release.sh`) is now `v2026.
 ### Fixed
 - **Bluetooth** (`scripts/build/rootfs-setup.sh`): the image shipped without BlueZ, although the BCM4345C5 firmware and the kernel's HCI UART drivers were already in it, so the AP6256's Bluetooth never came up.
   - `bluez` is in the debootstrap `--include` list (plus a safety-net install), and `bluetooth.service` is enabled explicitly.
-  - New `openastro-bt-attach.service` (`scripts/build/openastro-bt-attach`): the stock 4.19 device tree has no serdev node under the BT UART, so the service powers the chip through Rockchip's `bt_default` rfkill switch and runs `hciattach /dev/ttyS1 bcm43xx 1500000 flow`, which loads `/lib/firmware/BCM4345C5.hcd`. Each unit gets its own stable Bluetooth address from `openastro-bt-addr` (derived from the eMMC CID) instead of Broadcom's shared default. Retries up to 5 times, power-cycling the chip each time.
+  - Each unit gets its own stable Bluetooth address from `openastro-bt-addr` (derived from the eMMC CID) instead of Broadcom's shared default 43:45:C5:00:1F:AC.
+  - Stock kernel: new `openastro-bt-attach.service`. The 4.19 device tree has no serdev node under the BT UART, so the service powers the chip through Rockchip's `bt_default` rfkill switch and runs `hciattach /dev/ttyS1 bcm43xx 1500000 flow`, which loads `/lib/firmware/BCM4345C5.hcd`. Retries up to 5 times, power-cycling the chip each time.
+  - Mainline kernel: hci_bcm attaches the chip from the device tree, but btbcm leaves a controller with the default address unconfigured. `openastro-bt-addr.service` sets the per-unit address when hci0 appears.
 - **`openastro.local` did not resolve** (`scripts/build/rootfs-setup.sh`): the image shipped no mDNS responder, although the README and the flash scripts told users to connect to `openastro.local`.
   - `avahi-daemon` is in the debootstrap `--include` list (plus a safety-net install) and enabled. It answers on every interface, hotspot included.
   - New `openastro-hostname-sync.path`/`.service` (`scripts/build/openastro-hostname-sync`): avahi reads the hostname only at startup, so after a rename (AlpacaBridge app, `hostnamectl`) the unit kept answering to the old name until a reboot. When `/etc/hostname` changes, the service points `127.0.1.1` in `/etc/hosts` at the new name and restarts avahi, so `<new-name>.local` answers within seconds. Tested on hardware in both directions.
