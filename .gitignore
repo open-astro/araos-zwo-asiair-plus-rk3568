@@ -18,7 +18,6 @@ cfg/stamp-h1
 asiair-backup/
 *.bin
 !blobs/*.bin
-!tools/ums-bootmode/*.bin
 
 # AstroLinux release images (distributed via GitHub Releases)
 images/

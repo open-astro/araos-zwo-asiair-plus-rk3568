@@ -1,176 +1,226 @@
 #!/bin/bash
+set -e
+
+# Everything below needs root (raw USB flashing, loop-mounting the image).
+if [ "$(id -u)" -ne 0 ]; then
+    echo "ERROR: this script must be run as root:" >&2
+    echo "  sudo $0 $*" >&2
+    exit 1
+fi
+
+# Restore stock ASIAIR firmware from backup.
 #
-# ASIAIR Plus (RK3568) - put the stock ZWO firmware back (Maskrom -> UMS)
-#
-# Writes a backup (made by scripts/backup or scripts/install) back to the eMMC
-# over the stock U-Boot's USB disk (UMS) mode, and reads it back to verify. The
-# 222 GB data partition (your captures) and swap are never written.
-#
-#   default   p3 (boot/kernel) and p7 (rootfs): the two AraOS replaces
-#   --full    also the pre-partition bootloader + GPT, p1 (uboot), p2 (misc),
-#             p4 (recovery) and p6 (/home) - for a unit whose other partitions
-#             were damaged. Use only a backup taken from this same unit.
-#
-# The backup is a set of <prefix>_pN_*.bin files. By default the newest set in
-# --backup-dir is used; --prefix picks a specific one.
+# Two modes:
+#   1. Default - restores the stock kernel (p3) and rootfs (p7). Works in
+#      Loader mode (hold reset, plug in USB, then power on). p3 is included
+#      because a mainline-kernel image replaces it; the stock rootfs only boots
+#      with the stock kernel.
+#   2. Full restore - restores bootloader + all partitions. For recovery from a
+#      bricked device. Requires Maskrom mode.
 #
 # Usage:
-#   sudo scripts/restore-stock [options]
-#
-# Options:
-#   --backup-dir DIR   where backups live (default: <repo>/asiair-backup)
-#   --prefix PREFIX    restore this set (a <YYYYmmdd-HHMMSS> stamp, or the full
-#                      path up to "_p7_rootfs.bin"); default: newest in the dir
-#   --full             restore the whole boot chain + p6, not just p3 + p7
-#   --timeout SECS     how long to wait for the device each time (default 600)
-#   -y, --yes          don't ask for confirmation
-#   -h, --help         show this help
-
-set -euo pipefail
+#   sudo scripts/restore-stock          # kernel + rootfs (Loader mode)
+#   sudo scripts/restore-stock --full   # full restore (Maskrom mode)
 
 REPODIR="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck source=lib/asiair.sh
-. "$REPODIR/scripts/lib/asiair.sh"
+TOOL="$REPODIR/rk-flashtool"
+BACKUP="${BACKUP_DIR:-$REPODIR/asiair-backup}"
 
-BACKUP_DIR="$REPODIR/asiair-backup"
-PREFIX=""
-FULL=0
+FULL_RESTORE=false
+if [ "${1:-}" = "--full" ]; then
+    FULL_RESTORE=true
+fi
 
-usage() { sed -n '/^# Usage:/,/^$/{s/^# \{0,1\}//;p}' "$0"; }
+# -f, not just -x: in a checkout that contains a nested clone named
+# rk-flashtool/, -x is true for the directory and every "$TOOL ld" call
+# then fails silently ("No ASIAIR found" even with the device in Loader).
+if [ ! -f "$TOOL" ] || [ ! -x "$TOOL" ]; then
+    echo "rk-flashtool binary not found at: $TOOL"
+    [ -d "$TOOL" ] && echo "  ($TOOL is a directory - run this script from that checkout instead)"
+    echo "Build it first:"
+    echo "  ./autogen.sh && ./configure && make"
+    exit 1
+fi
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --backup-dir) BACKUP_DIR="${2:?--backup-dir needs a directory}"; shift 2 ;;
-        --prefix)     PREFIX="${2:?--prefix needs a value}"; shift 2 ;;
-        --full)       FULL=1; shift ;;
-        --timeout)    TIMEOUT="${2:?--timeout needs seconds}"; shift 2 ;;
-        -y|--yes)     ASSUME_YES=1; shift ;;
-        -h|--help)    usage; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
-    esac
-done
-need_root "$@"
+# --- Verify backup ---
 
-WORK=""
-trap '[ -n "$WORK" ] && rm -rf "$WORK"' EXIT
-trap 'echo; die "interrupted"' INT TERM
+find_backup() {
+    ls -1t "$BACKUP"/*_"$1" 2>/dev/null | head -1
+}
 
-echo
-echo "${BOLD}Restore the stock ASIAIR firmware${RST}"
+ROOTFS=$(find_backup "p7_rootfs.bin")
 
-# ------------------------------------------------------------ the backup ---
+if [ -z "$ROOTFS" ]; then
+    echo "ERROR: Stock rootfs backup not found in: $BACKUP"
+    echo "Cannot restore without a backup of partition 7."
+    exit 1
+fi
 
-step "Checking the backup"
-if [ -z "$PREFIX" ]; then
-    rootfs="$(latest_backup "$BACKUP_DIR")" \
-        || die "no backup (*_p7_rootfs.bin) found in $BACKUP_DIR (pass --prefix)"
-    PREFIX="${rootfs%_p7_rootfs.bin}"
+if $FULL_RESTORE; then
+    BOOTLOADER=$(find_backup "bootloader_pre_partition.bin")
+    UBOOT=$(find_backup "p1_uboot.bin")
+    BOOT=$(find_backup "p3_boot.bin")
+    PI_PART=$(find_backup "p6_pi.bin")
+
+    MISSING=""
+    [ -z "$BOOTLOADER" ] && MISSING="$MISSING  bootloader_pre_partition.bin\n"
+    [ -z "$UBOOT" ] && MISSING="$MISSING  p1_uboot.bin\n"
+    [ -z "$BOOT" ] && MISSING="$MISSING  p3_boot.bin\n"
+
+    if [ -n "$MISSING" ]; then
+        echo "ERROR: Full restore requires these backup files in: $BACKUP"
+        echo -e "$MISSING"
+        echo "Run scripts/backup first, or use rootfs-only restore (without --full)."
+        exit 1
+    fi
+fi
+
+# --- Verify backup sizes (sanity check) ---
+
+check_size() {
+    local file="$1"
+    local min_bytes="$2"
+    local label="$3"
+    local actual
+    actual=$(stat -c%s "$file" 2>/dev/null || echo 0)
+    if [ "$actual" -lt "$min_bytes" ]; then
+        echo "WARNING: $label backup looks too small ($actual bytes)."
+        echo "  File: $file"
+        echo "  This may indicate a corrupted or incomplete backup."
+        read -rp "  Continue anyway? [y/N] " answer
+        case "$answer" in
+            [yY]*) ;;
+            *) echo "Aborted."; exit 1 ;;
+        esac
+    fi
+}
+
+# The p3 (stock kernel) backup is required with --full and optional in the
+# default mode, where it is restored only if present. Look it up once here,
+# so both modes size-check it before anything is written.
+$FULL_RESTORE || BOOT=$(find_backup "p3_boot.bin")
+
+check_size "$ROOTFS" 1000000000 "Rootfs (p7)"
+if [ -n "$BOOT" ]; then
+    check_size "$BOOT" 10000000 "Boot image (p3)"
+fi
+if $FULL_RESTORE; then
+    check_size "$BOOTLOADER" 1000000 "Bootloader"
+    check_size "$UBOOT" 1000000 "U-Boot (p1)"
+fi
+
+# --- Begin restore ---
+
+if $FULL_RESTORE; then
+    echo "=== Full Stock Restore (Maskrom) ==="
+    echo ""
+    echo "This will restore the entire stock firmware from your backup:"
+    echo "  - Bootloader (pre-partition area)"
+    echo "  - U-Boot (p1)"
+    echo "  - Boot image (p3)"
+    echo "  - Rootfs (p7)"
+    [ -n "$PI_PART" ] && echo "  - /home/pi (p6)"
+    echo ""
+    echo "The device must be in Maskrom mode."
+    echo ""
+
+    $TOOL ld 2>/dev/null | grep -q "Maskrom" || {
+        if $TOOL ld 2>/dev/null | grep -q "Loader"; then
+            echo "Device is in Loader mode, but full restore requires Maskrom."
+            echo ""
+            echo "To enter Maskrom: power off, open enclosure, short eMMC CLK, power on."
+            echo "See hardware/asiair-plus-rk3568-256g/flashtool-recovery.md"
+            echo ""
+            echo "Or for rootfs-only restore (safer): sudo scripts/restore-stock"
+        else
+            echo "No ASIAIR found in Maskrom mode."
+            echo ""
+            echo "To enter Maskrom: power off, open enclosure, short eMMC CLK, power on."
+        fi
+        exit 1
+    }
+
+    echo "Device in Maskrom - loading DDR/SPL..."
+    LOADER=""
+    if [ -f "$REPODIR/blobs/rk356x_spl_loader_v1.23.114.bin" ]; then
+        LOADER="$REPODIR/blobs/rk356x_spl_loader_v1.23.114.bin"
+    elif [ -f "$(dirname "$REPODIR")/rkbin/rk356x_spl_loader_v1.23.114.bin" ]; then
+        LOADER="$(dirname "$REPODIR")/rkbin/rk356x_spl_loader_v1.23.114.bin"
+    fi
+    if [ -z "$LOADER" ]; then
+        echo "Loader blob not found in blobs/ directory."
+        exit 1
+    fi
+    $TOOL db "$LOADER"
+    sleep 2
+
+    echo "Restoring bootloader (pre-partition area)..."
+    $TOOL wl 0 "$BOOTLOADER"
+    sleep 3
+
+    echo "Restoring U-Boot (p1)..."
+    $TOOL wl 0x4000 "$UBOOT"
+    sleep 3
+
+    echo "Restoring boot image (p3)..."
+    $TOOL wl 0x8000 "$BOOT"
+    sleep 3
+
+    echo "Restoring rootfs (p7) - this will take several minutes..."
+    $TOOL wlx rootfs "$ROOTFS"
+
+    if [ -n "$PI_PART" ]; then
+        sleep 3
+        echo "Restoring /home/pi (p6)..."
+        $TOOL wlx pi "$PI_PART"
+    fi
+
 else
-    # --prefix may be a bare stamp or a full path (with or without the suffix).
-    PREFIX="${PREFIX%_p7_rootfs.bin}"
-    [ -f "${PREFIX}_p7_rootfs.bin" ] || PREFIX="$BACKUP_DIR/$(basename "$PREFIX")"
-fi
-STAMP="$(basename "$PREFIX")"
-info "backup set: ${STAMP}_*  (in $(dirname "$PREFIX"))"
+    echo "=== Restore Stock Kernel + Rootfs ==="
+    echo ""
+    echo "This will restore from your backup:"
+    [ -n "$BOOT" ] && echo "  - stock kernel   (p3)  $(basename "$BOOT")"
+    echo "  - stock rootfs   (p7)  $(basename "$ROOTFS")"
+    echo "All OpenAstro Linux data will be overwritten."
+    echo "The bootloader is not modified."
+    if [ -z "$BOOT" ]; then
+        echo ""
+        echo "WARNING: no *_p3_boot.bin backup found. If this unit ran a"
+        echo "mainline-kernel image, the stock rootfs will not boot without it."
+    fi
+    echo ""
 
-# The files this restore needs.
-need_files=("${PREFIX}_p3_boot.bin" "${PREFIX}_p7_rootfs.bin")
-[ "$FULL" = 1 ] && need_files+=(
-    "${PREFIX}_bootloader_pre_partition.bin" "${PREFIX}_gpt_primary.bin"
-    "${PREFIX}_gpt_backup.bin"
-    "${PREFIX}_p1_uboot.bin" "${PREFIX}_p2_misc.bin"
-    "${PREFIX}_p4_recovery.bin" "${PREFIX}_p6_pi.bin")
-for f in "${need_files[@]}"; do
-    [ -f "$f" ] || die "this backup set is missing $(basename "$f")"
-done
+    LD_OUT=$($TOOL ld 2>&1 || true)
+    if ! echo "$LD_OUT" | grep -q "Loader"; then
+        if echo "$LD_OUT" | grep -q "Maskrom"; then
+            echo "Device is in Maskrom mode; use: sudo $0 --full"
+        else
+            echo "No ASIAIR found in Loader mode. rk-flashtool said:"
+            echo "  $LD_OUT"
+            echo ""
+            echo "To enter Loader mode: hold down the reset button, plug in USB,"
+            echo "then plug in power and turn the ASIAIR on, still holding reset."
+            echo "Release after about 5 seconds."
+        fi
+        exit 1
+    fi
 
-# Verify every needed file against the set's checksums file, if present.
-SUMS="$(ls -1 "$(dirname "$PREFIX")/${STAMP}"*checksums.sha256 2>/dev/null | head -n 1)" || true
-if [ -n "$SUMS" ]; then
-    info "verifying the backup files against $(basename "$SUMS") (a minute or two)..."
-    for f in "${need_files[@]}"; do
-        ( cd "$(dirname "$PREFIX")" && grep " $(basename "$f")\$" "$(basename "$SUMS")" | sha256sum -c --status - ) \
-            || die "$(basename "$f") does not match its sha256 - the backup is damaged; nothing was written"
-    done
-    ok "backup files match their sha256"
-else
-    warn "no checksums file for this set"
-    ask_yes "Use it anyway?" || die "stopped; nothing was written."
-fi
-
-# Is the rootfs in this backup really the stock ZWO one?
-if image_is_stock "${PREFIX}_p7_rootfs.bin"; then
-    ok "contains the stock ZWO rootfs (/etc/zwo present)"
-else
-    warn "the rootfs in this backup is not the stock ZWO firmware"
-    ask_yes "Restore it anyway?" || die "stopped; nothing was written."
+    if [ -n "$BOOT" ]; then
+        echo "Restoring stock kernel (p3)..."
+        $TOOL wl 0x8000 "$BOOT"
+        sleep 2
+    fi
+    echo "Restoring stock rootfs (p7) - this will take several minutes..."
+    $TOOL wlx rootfs "$ROOTFS"
 fi
 
-# ------------------------------------------------------------ the device ---
+echo ""
+echo "=== Restore complete. Resetting device... ==="
+$TOOL rd || true
 
-check_deps
-find_flashtool
-build_ums_loader
-enter_ums
-check_layout "$UMS_DEV"
-info "rootfs on the unit now: $(rootfs_kind "$UMS_DEV")"
-
-# A --full restore rewrites the GPT, which encodes the eMMC size. Writing a
-# 256 GB backup's GPT onto a 32 GB unit (or the reverse) would be wrong, so
-# refuse unless the backup was taken from an eMMC of the same size. (p3+p7
-# writes go by partition name and are safe on either model, so the default
-# restore skips this check.)
-if [ "$FULL" = 1 ]; then
-    DEV_SECTORS="$(blockdev --getsz "$UMS_DEV")"
-    BK_SECTORS="$(gpt_image_sectors "${PREFIX}_gpt_primary.bin")" \
-        || die "could not read the GPT in ${STAMP}_gpt_primary.bin; cannot --full restore safely."
-    [ "$BK_SECTORS" = "$DEV_SECTORS" ] \
-        || die "this backup is from a $((BK_SECTORS / 2048)) MiB eMMC, but the device is $((DEV_SECTORS / 2048)) MiB.
-    A --full restore would write the wrong GPT. Restore p3 + p7 only (drop --full),
-    or use a --full backup taken from this same unit."
-    ok "backup GPT matches this eMMC ($((DEV_SECTORS / 2048)) MiB)"
-fi
-
-step "Ready to restore"
-if [ "$FULL" = 1 ]; then
-    info "whole boot chain + GPT, p1, p2, p4, p6, and p3 + p7 <- ${STAMP}_*"
-    info "Use only a backup from THIS unit: a full restore rewrites the GPT."
-else
-    info "p3 boot   <- stock kernel from ${STAMP}_p3_boot.bin"
-    info "p7 rootfs <- stock rootfs from ${STAMP}_p7_rootfs.bin (7 GiB, several minutes)"
-fi
-info "The data partition (p5) and swap (p8) are not touched."
-ask_yes "Restore the stock firmware now?" || die "stopped; nothing was written."
-
-# Partition nodes (resolved from the live GPT, so both eMMC models work).
-boot_node="$(part_by_name "$UMS_DEV" "$BOOT_NAME")"     || die "no boot (p3) partition"
-rootfs_node="$(part_by_name "$UMS_DEV" "$ROOTFS_NAME")" || die "no rootfs (p7) partition"
-
-if [ "$FULL" = 1 ]; then
-    for pair in "uboot:_p1_uboot" "misc:_p2_misc" "recovery:_p4_recovery" "pi:_p6_pi"; do
-        name="${pair%%:*}"; suf="${pair#*:}"
-        node="$(part_by_name "$UMS_DEV" "$name")" || die "no '$name' partition"
-        step "Writing $name"
-        write_verified "${PREFIX}${suf}.bin" "$node" 0
-    done
-fi
-
-step "Writing the stock kernel to p3"
-write_verified "${PREFIX}_p3_boot.bin" "$boot_node" 0
-step "Writing the stock rootfs to p7"
-write_verified "${PREFIX}_p7_rootfs.bin" "$rootfs_node" 0
-
-if [ "$FULL" = 1 ]; then
-    # The pre-partition area (LBA 0..16383) holds the primary GPT + TPL/SPL.
-    # Written last so restoring it never disturbs the node writes above.
-    step "Writing the pre-partition bootloader + GPT (LBA 0)"
-    write_verified "${PREFIX}_bootloader_pre_partition.bin" "$UMS_DEV" 0
-    # The backup GPT lives in the last 33 sectors; sizes were checked equal.
-    step "Writing the backup GPT (last 33 sectors)"
-    write_verified "${PREFIX}_gpt_backup.bin" "$UMS_DEV" $((DEV_SECTORS - 33))
-fi
-
-leave_ums "$UMS_DEV"
-echo
-echo "${BOLD}Stock firmware restored.${RST} It boots the original ZWO software, and the"
-echo "ASIAIR app finds it as usual. SSH is closed again (no jailbreak)."
+echo ""
+echo "Stock ASIAIR firmware has been restored."
+echo "The device will boot the original ZWO software."
+echo ""
+echo "  Default SSH: pi@asiair (password: raspberry)"
+echo "  Requires jailbreak for SSH access."

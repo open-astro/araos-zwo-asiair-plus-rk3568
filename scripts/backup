@@ -1,103 +1,241 @@
 #!/bin/bash
 #
-# ASIAIR Plus (RK3568) - eMMC backup over USB (Maskrom -> UMS boot-mode)
+# ASIAIR Plus RK3568 - Full eMMC Backup Script
 #
-# Run on the Linux machine (or Linux VM) the ASIAIR's USB-C port is plugged
-# into. It reads the eMMC through the stock U-Boot's USB disk (UMS) mode, the
-# only way that sees all of it: the maskrom rockusb loaders stop at 32 MiB and
-# pad the rest with filler, so they can't reach the rootfs at all (see
-# tools/ums-bootmode/README.md). No jailbreak, no SSH, no password.
-#
-#   1. installs what it needs and builds rk-flashtool
-#   2. waits for the ASIAIR in Maskrom, switches it to USB disk mode
-#   3. checks the partition layout is the stock ASIAIR one
-#   4. copies each system partition (boot chain, kernel, recovery, /home,
-#      rootfs) plus the pre-partition bootloader, the GPT and the data-
-#      partition header - or everything, including the 222 GB data partition
-#      and swap, with --full
-#   5. checks it (sizes, rootfs ext4 superblock) and writes a .sha256 and a
-#      _system_info.txt next to it
-#
-# The only things you do by hand: put the ASIAIR in Maskrom (open the case and
-# short the eMMC - see flashtool-recovery.md) and, on a VM, connect the USB
-# device to the VM when it appears. Nothing on the ASIAIR is written.
-#
-# The files are named <YYYYmmdd-HHMMSS>_pN_*.bin, interchangeable with the old
-# SSH-based backups and with scripts/restore-stock.
+# Run this FROM YOUR LOCAL MACHINE (not on the ASIAIR).
+# It streams each partition over SSH directly to local storage.
 #
 # Usage:
-#   sudo scripts/backup [options]
+#   scripts/backup [user@host] [backup_dir]
 #
-# Options:
-#   -o, --output DIR   where to write the backup (default: <repo>/asiair-backup)
-#   --full             also back up the 222 GB data partition and the swap
-#   --timeout SECS     how long to wait for the device each time (default 600)
-#   -y, --yes          don't ask before backing up a non-stock unit
-#   -h, --help         show this help
+# Examples:
+#   scripts/backup pi@asiair
+#   scripts/backup pi@asiair ./my-backup-dir
+#
+# Requires:
+#   - sshpass (apt install sshpass)
+#   - ASIAIR jailbroken for SSH access (https://github.com/open-astro/ASIAIRJailbreak)
+#
 
 set -euo pipefail
 
+REMOTE="${1:-pi@asiair}"
 REPODIR="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck source=lib/asiair.sh
-. "$REPODIR/scripts/lib/asiair.sh"
+BACKUP_DIR="${2:-$REPODIR/asiair-backup}"
+PASS="${ASIAIR_PASS:-raspberry}"
+DATE=$(date +%Y%m%d)
+DEVICE="/dev/mmcblk0"
 
-OUT_DIR="$REPODIR/asiair-backup"
-FULL=0
+SSH_CMD="sshpass -p $PASS ssh -o StrictHostKeyChecking=no"
 
-usage() { sed -n '/^# Usage:/,/^$/{s/^# \{0,1\}//;p}' "$0"; }
+echo "============================================"
+echo " ASIAIR Plus Full Backup (streaming via SSH)"
+echo " Date:   $DATE"
+echo " Remote: $REMOTE"
+echo " Device: $DEVICE"
+echo " Local:  $BACKUP_DIR"
+echo "============================================"
+echo ""
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        -o|--output) OUT_DIR="${2:?--output needs a directory}"; shift 2 ;;
-        --full)      FULL=1; shift ;;
-        --timeout)   TIMEOUT="${2:?--timeout needs seconds}"; shift 2 ;;
-        -y|--yes)    ASSUME_YES=1; shift ;;
-        -h|--help)   usage; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
-    esac
-done
-need_root "$@"
-
-WORK=""; BACKUP_PARTIAL=""
-cleanup() {
-    local rc=$?
-    if [ -n "$BACKUP_PARTIAL" ] && [ -e "$BACKUP_PARTIAL" ]; then
-        rm -f "$BACKUP_PARTIAL"
-        [ $rc -ne 0 ] && echo "    (removed the incomplete $BACKUP_PARTIAL)" >&2
-    fi
-    [ -n "$WORK" ] && rm -rf "$WORK"
-    return $rc
-}
-trap cleanup EXIT
-trap 'echo; die "interrupted"' INT TERM
-
-step "Checking dependencies"
-check_deps
-find_flashtool
-build_ums_loader
-
-enter_ums
-check_layout "$UMS_DEV"
-
-KIND="$(rootfs_kind "$UMS_DEV")"
-if [ "$KIND" != stock ]; then
-    warn "the rootfs on this unit is not ZWO's stock one ($KIND)."
-    info "A backup now can't bring back the stock firmware. Keep the backup you"
-    info "made before installing AraOS; this one is only a snapshot of today."
-    ask_yes "Back it up anyway?" || die "stopped; nothing was read."
+# Test SSH connection
+if ! command -v sshpass >/dev/null 2>&1; then
+    echo "ERROR: sshpass not found. Install it:"
+    echo "  sudo apt install sshpass"
+    exit 1
 fi
 
-mkdir -p "$OUT_DIR"
-AVAIL_KB="$(df -Pk "$OUT_DIR" | awk 'NR==2{print $4}')"
-# System region is ~7.7 GB; --full adds the whole data partition.
-if [ "$FULL" = 1 ]; then NEED_SECTORS="$(blockdev --getsz "$UMS_DEV")"; else NEED_SECTORS=$(( 8 * 1024 * 1024 * 2 )); fi
-NEED_KB=$(( NEED_SECTORS / 2 + 102400 ))
-[ "$AVAIL_KB" -ge "$NEED_KB" ] \
-    || die "not enough space in $OUT_DIR: need ~$((NEED_KB / 1048576)) GB, have $((AVAIL_KB / 1048576)) GB"
+if ! $SSH_CMD "$REMOTE" 'echo ok' >/dev/null 2>&1; then
+    echo "ERROR: Cannot connect to $REMOTE via SSH."
+    echo "Make sure SSH is configured and the device is reachable."
+    exit 1
+fi
 
-do_backup "$UMS_DEV" "$OUT_DIR" "$FULL"
-leave_ums "$UMS_DEV"
-echo
-echo "Backup: ${BACKUP_PREFIX}_*.bin"
-echo "        $(basename "$BACKUP_PREFIX")_system_info.txt has the details."
-echo "Keep a copy somewhere safe: it is the only way back to the stock firmware."
+# Only back up a STOCK unit. restore-stock restores the newest *_p3_boot.bin /
+# *_p7_rootfs.bin it finds, so a backup taken from a unit already running
+# OpenAstro (especially the mainline kernel) would silently become the "stock"
+# image that restore-stock writes back.
+REMOTE_KERNEL="$($SSH_CMD "$REMOTE" 'uname -r' 2>/dev/null || true)"
+case "$REMOTE_KERNEL" in
+    4.19.*) ;;
+    *)
+        if [ "${ALLOW_NON_STOCK:-0}" != 1 ]; then
+            echo "ERROR: $REMOTE is running kernel '${REMOTE_KERNEL:-unknown}', not the stock ZWO 4.19."
+            echo "A backup of a non-stock unit must not be used to restore stock."
+            echo "Set ALLOW_NON_STOCK=1 to back it up anyway (into a separate folder)."
+            exit 1
+        fi
+        echo "WARNING: backing up a non-stock unit (kernel $REMOTE_KERNEL)."
+        ;;
+esac
+
+mkdir -p "$BACKUP_DIR"
+
+# Never overwrite an existing backup: a re-run on the same day would
+# otherwise truncate the stock images in place.
+if ls "$BACKUP_DIR/${DATE}_"* >/dev/null 2>&1; then
+    echo "ERROR: $BACKUP_DIR already has a backup from $DATE; not overwriting it."
+    echo "Move it aside or pass a different backup_dir."
+    exit 1
+fi
+
+ok_count=0
+fail_count=0
+
+pull_backup() {
+    local desc="$1"
+    local remote_cmd="$2"
+    local local_file="$BACKUP_DIR/${DATE}_${3}"
+
+    echo "--- $desc ---"
+    echo "  -> $local_file"
+
+    # .partial + rename: an interrupted transfer never looks like a backup
+    if $SSH_CMD "$REMOTE" "echo $PASS | sudo -S $remote_cmd" > "$local_file.partial" \
+        && mv "$local_file.partial" "$local_file"; then
+        local size
+        size=$(stat -c%s "$local_file" 2>/dev/null || stat -f%z "$local_file" 2>/dev/null || echo "?")
+        echo "  Size: $size bytes"
+        echo "  OK"
+        ok_count=$((ok_count + 1))
+    else
+        rm -f "$local_file.partial"
+        echo "  FAILED"
+        fail_count=$((fail_count + 1))
+    fi
+    echo ""
+}
+
+# ============================================================
+# GPT partition table
+# ============================================================
+echo "=== GPT Partition Table ==="
+
+pull_backup "GPT primary (first 34 sectors)" \
+    "dd if=$DEVICE bs=512 count=34 2>/dev/null" \
+    "gpt_primary.bin"
+
+TOTAL_SECTORS=$($SSH_CMD "$REMOTE" "echo $PASS | sudo -S blockdev --getsz $DEVICE 2>/dev/null")
+GPT_BACKUP_START=$((TOTAL_SECTORS - 33))
+
+pull_backup "GPT backup (last 33 sectors)" \
+    "dd if=$DEVICE bs=512 skip=$GPT_BACKUP_START count=33 2>/dev/null" \
+    "gpt_backup.bin"
+
+# ============================================================
+# Pre-partition bootloader area (sectors 0-16383)
+# ============================================================
+echo "=== Pre-Partition Bootloader ==="
+
+pull_backup "Bootloader area (sectors 0-16383, 8 MB)" \
+    "dd if=$DEVICE bs=512 count=16384 2>/dev/null" \
+    "bootloader_pre_partition.bin"
+
+# ============================================================
+# Individual partitions
+# ============================================================
+echo "=== Partitions ==="
+
+pull_backup "p1 - uboot (4 MB)" \
+    "dd if=${DEVICE}p1 bs=4M 2>/dev/null" \
+    "p1_uboot.bin"
+
+pull_backup "p2 - misc (4 MB)" \
+    "dd if=${DEVICE}p2 bs=4M 2>/dev/null" \
+    "p2_misc.bin"
+
+pull_backup "p3 - boot (64 MB, kernel + ramdisk)" \
+    "dd if=${DEVICE}p3 bs=4M 2>/dev/null" \
+    "p3_boot.bin"
+
+pull_backup "p4 - recovery (32 MB)" \
+    "dd if=${DEVICE}p4 bs=4M 2>/dev/null" \
+    "p4_recovery.bin"
+
+# p5 - asiair (222 GB) - back up VFAT header only
+echo "--- p5 - asiair (222 GB VFAT image storage) ---"
+echo "  NOTE: Backing up first 64 MB only (VFAT header + FAT tables)."
+echo "  For a full image backup, run separately:"
+echo "    $SSH_CMD $REMOTE 'echo $PASS | sudo -S dd if=${DEVICE}p5 bs=4M 2>/dev/null | gzip' > p5_full.gz"
+echo ""
+
+pull_backup "p5 - asiair VFAT header (first 64 MB)" \
+    "dd if=${DEVICE}p5 bs=4M count=16 2>/dev/null" \
+    "p5_asiair_header.bin"
+
+pull_backup "p6 - pi (512 MB, /home/pi)" \
+    "dd if=${DEVICE}p6 bs=4M 2>/dev/null" \
+    "p6_pi.bin"
+
+echo "--- p7 - rootfs (7 GB) - this will take a few minutes ---"
+pull_backup "p7 - rootfs (7 GB, stock root filesystem)" \
+    "dd if=${DEVICE}p7 bs=4M 2>/dev/null" \
+    "p7_rootfs.bin"
+
+# p8 - swap - skip
+echo "--- p8 - swap (3.4 GB) ---"
+echo "  Skipping: recreatable with mkswap."
+echo ""
+
+# ============================================================
+# System info snapshot
+# ============================================================
+echo "=== System Info Snapshot ==="
+INFO_FILE="$BACKUP_DIR/${DATE}_system_info.txt"
+$SSH_CMD "$REMOTE" "
+    echo '=== ASIAIR Plus Backup Info ==='
+    echo \"Date: \$(date)\"
+    echo \"Hostname: \$(hostname)\"
+    echo \"Kernel: \$(uname -a)\"
+    echo ''
+    echo '=== Partition Table ==='
+    echo $PASS | sudo -S fdisk -l $DEVICE 2>/dev/null || echo $PASS | sudo -S parted $DEVICE print
+    echo ''
+    echo '=== Block Device Size ==='
+    echo $PASS | sudo -S blockdev --getsize64 $DEVICE 2>/dev/null
+    echo ''
+    echo '=== Mount Points ==='
+    mount | grep mmcblk
+    echo ''
+    echo '=== Disk Usage ==='
+    df -h
+    echo ''
+    echo '=== Device Tree Compatible ==='
+    cat /proc/device-tree/compatible 2>/dev/null | tr '\0' '\n'
+    echo ''
+    echo '=== Serial ==='
+    cat /proc/device-tree/serial-number 2>/dev/null | tr '\0' '\n'
+" > "$INFO_FILE" 2>&1
+echo "  Saved to $INFO_FILE"
+echo ""
+
+# ============================================================
+# Checksums
+# ============================================================
+echo "=== Generating Checksums ==="
+CHECKSUM_FILE="$BACKUP_DIR/${DATE}_checksums.sha256"
+cd "$BACKUP_DIR"
+sha256sum ${DATE}_*.bin > "$CHECKSUM_FILE" 2>/dev/null
+echo "  Saved to $CHECKSUM_FILE"
+cat "$CHECKSUM_FILE"
+echo ""
+
+# ============================================================
+# Summary
+# ============================================================
+echo "============================================"
+echo " Backup Complete"
+echo " Succeeded: $ok_count"
+echo " Failed:    $fail_count"
+echo " Location:  $BACKUP_DIR"
+echo ""
+echo " Total backup size:"
+du -sh "$BACKUP_DIR"
+echo ""
+if [ "$fail_count" -gt 0 ]; then
+    echo " WARNING: $fail_count backups failed!"
+    echo "============================================"
+    exit 1
+else
+    echo " All backups verified."
+    echo "============================================"
+fi
