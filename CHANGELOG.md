@@ -14,6 +14,9 @@ Orange Pi 6 Plus) is released together under the same version.
 ### Changed
 - **AlpacaBridge pinned to 5.0.2** (was unpinned; the v1.2 image shipped 3.5.1). `rootfs-setup.sh` installs `alpacabridge=$ALPACABRIDGE_VERSION` (default `5.0.2`) so rebuilds are reproducible; set `ALPACABRIDGE_VERSION=` (empty) for the latest from apt.openastro.net. Upgrading an installed unit to 5.0.2 was verified on ASIAIR Plus hardware on 2026-11-24 (service active, portal on :6800).
 
+### Fixed
+- **The system disk stayed at 4 GiB on a 7 GB partition** (`scripts/build/rootfs-setup.sh`): the image holds a 4 GiB filesystem and nothing made it bigger. The root line in `/etc/fstab` now has `x-systemd.growfs`, so systemd grows it to fill p7 on the first boot, as the SynLink image does. On a unit that is already installed, run `sudo resize2fs /dev/mmcblk0p7` once; see the README.
+
 ## [v2026.12.19] - 2026-12-19
 
 Released with every other AraOS device image under the shared version. The installer's offline
