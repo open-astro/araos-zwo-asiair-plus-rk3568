@@ -15,49 +15,37 @@ The ASIAIR Mini (RV1126) is documented in [`hardware/asiair-mini-rv1126/`](hardw
 
 ## How It Works
 
-AraOS uses the **stock ASIAIR bootloader and kernel** - only the root filesystem (partition 7) is replaced with Debian Trixie. This means:
+AraOS replaces the stock **kernel** (partition 3) and **root filesystem** (partition 7) and keeps the stock **bootloader**. This means:
 
-- Stock boot chain is untouched (bootloader, kernel, device tree)
-- All hardware works out of the box (same drivers as stock)
-- Restore to stock firmware at any time with one command
-- No repartitioning - stock partition table is preserved
+- **Kernel (p3):** mainline Linux 6.18 with an ASIAIR device tree - USB, WiFi, DC power ports, LEDs and GPIO
+- **Root filesystem (p7):** Debian 13 (Trixie)
+- **Bootloader and U-Boot untouched** - and both installing and restoring go through the stock U-Boot's USB-disk mode, so the boot chain is never rewritten
+- **No repartitioning** - the stock partition table is preserved; your 222 GB capture partition (p5) and swap are left alone
+- **Restore to stock firmware at any time** from your backup
+
+Everything happens over USB with the ASIAIR in **Maskrom mode** - no jailbreak, no network, no password. The old jailbreak-over-SSH path has been removed.
 
 ## Install
 
-### 1. Build rk-flashtool
+### 1. Clone and run the installer
 
 ```bash
-sudo apt install build-essential autoconf automake libusb-1.0-0-dev pkg-config sshpass python3 wget curl
 git clone https://github.com/open-astro/araos-zwo-asiair-plus-rk3568.git
 cd araos-zwo-asiair-plus-rk3568
-./autogen.sh && ./configure && make
-```
-
-### 2. Install udev rules
-
-```bash
-sudo cp 99-rk-rockusb.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules
-```
-
-### 3. Run the installer
-
-Power on your ASIAIR and connect it to the same network as your PC, then:
-
-```bash
 sudo scripts/install
 ```
 
-The installer handles everything automatically:
+That's it - the installer installs its own dependencies (build tools, libusb, python3, curl, xz), builds `rk-flashtool`, and installs the udev rule. Then it:
 
-1. **Jailbreaks** your ASIAIR to enable SSH (over the network, no physical access)
-2. **Backs up** all partitions over SSH (~7.7 GB) - your only way back to stock
-3. **Downloads** the AraOS image from GitHub Releases
-4. **Sets up the WiFi hotspot** - enabled by default like the other AraOS boards: the unit broadcasts its own network (like the stock ASIAIR); join it and reach the unit at `astro@172.24.1.1`. SSID `OpenAstro-XXXX` (XXXX = last 4 of the WiFi MAC), password `12345678`; change it later from the AlpacaBridge portal, override with `OPENASTRO_SSID`/`OPENASTRO_PSK`/`OPENASTRO_COUNTRY`, or set `OPENASTRO_WIFI=no` to skip and use wired Ethernet only
-5. **Pauses** and asks you to enter Loader mode (see [Entering Loader mode](#entering-loader-mode))
-6. **Flashes** the stock boot chain from your backup + AraOS rootfs
+1. **Downloads** the AraOS release - mainline 6.18 kernel boot image + Debian rootfs - from GitHub Releases (or pass your own with `--boot`/`--rootfs`)
+2. **Sets up the WiFi hotspot** - enabled by default like the other AraOS boards: the unit broadcasts its own network (like the stock ASIAIR); join it and reach the unit at `astro@172.24.1.1`. SSID `OpenAstro-XXXX` (XXXX = last 4 of the WiFi MAC), password `12345678`; change it later from the AlpacaBridge portal, override with `OPENASTRO_SSID`/`OPENASTRO_PSK`/`OPENASTRO_COUNTRY`, or set `OPENASTRO_WIFI=no` to skip and use wired Ethernet only
+3. **Waits for the ASIAIR in Maskrom mode** (see [Entering Maskrom mode](#entering-maskrom-mode)) and switches it to USB-disk mode through the stock U-Boot
+4. **Backs up** your stock firmware first, per partition (~7.7 GB), if the unit still runs stock and you have no backup yet - your only way back to stock
+5. **Writes** p3 (kernel) and p7 (rootfs), reading each back to verify
 
-Total time: ~15 minutes (mostly waiting for the backup transfer).
+Nothing else is touched: not the bootloader, U-Boot, `/home` (p6), the 222 GB data partition (p5), or swap (p8).
+
+Total time: ~20-30 minutes (mostly the per-partition backup and rootfs write over USB 2).
 
 > The install/flash scripts check GitHub for the latest AraOS release on startup (a quick probe, capped at 15 seconds). When offline they fall back to the newest image already downloaded to `images/`; passing an image path explicitly (`sudo scripts/flash-rootfs path/to/image.img.gz`) skips the check entirely.
 
@@ -115,7 +103,34 @@ sudo resize2fs /dev/mmcblk0p7
 
 `df -h /` then shows about 7 GB instead of 4 GB.
 
+### Entering Maskrom mode
+
+Installing, backing up and restoring all read and write the whole eMMC through
+the stock U-Boot's USB-disk mode, which is reached from **Maskrom**. Maskrom
+needs the enclosure open and the eMMC data lines briefly shorted:
+
+1. Remove the enclosure (4 corner screws)
+2. With the device **unpowered** (no USB, no 12V), connect the USB-C cable to your PC
+3. Lay a paper clip across the top of the **eMMC chip** (small BGA with a QR label,
+   right of the RK3568 SoC) to short its data lines - GND is capacitor **C3816** or
+   any brass corner standoff
+4. Holding the short, **plug in 12V and power on**. The instant `lsusb | grep 2207`
+   shows "Fuzhou Rockchip", **remove the short**
+
+Full photos and troubleshooting are in
+[`flashtool-recovery.md`](hardware/asiair-plus-rk3568-256g/flashtool-recovery.md).
+The installer carries on by itself as soon as the device appears, uploads the UMS
+boot-mode loader, and the whole eMMC shows up as a USB disk.
+
+> **Note:** the UMS boot-mode loader is byte-identical to the one proven on the
+> Sky-Watcher SynLink (RK3566), but the end-to-end UMS path has not yet been
+> run on an ASIAIR Plus. If `rk-flashtool db` runs but no USB disk appears, see
+> [`tools/ums-bootmode/README.md`](tools/ums-bootmode/README.md).
+
 ### Entering Loader mode
+
+Loader mode (used only by the legacy `flash-all`/`flash-rootfs` tools) needs no
+case opening:
 
 1. **Hold down the reset button** and keep holding it
 2. **Plug the USB-C cable** into the ASIAIR and this PC
@@ -130,16 +145,16 @@ the OS is up and working.
 
 To go back to the original ZWO firmware at any time:
 
-1. Enter [Loader mode](#entering-loader-mode)
+1. Enter [Maskrom mode](#entering-maskrom-mode)
 2. Run:
 
 ```bash
 sudo scripts/restore-stock
 ```
 
-This restores the stock kernel (partition 3) and rootfs (partition 7) from your backup. The bootloader is never modified.
+This writes the stock kernel (p3) and rootfs (p7) from your backup back through the stock U-Boot's USB-disk mode, reading each back to verify. The data partition (p5) and swap (p8) are never touched.
 
-If the device is bricked and won't enter Loader mode, use the full restore (requires Maskrom - eMMC shorting):
+To also restore the boot chain, GPT, and the other system partitions (p1, p2, p4, p6) - for a unit whose partitions were damaged - add `--full` (use a backup from that same unit):
 
 ```bash
 sudo scripts/restore-stock --full
@@ -190,12 +205,11 @@ sudo scripts/flash-rootfs
 
 | Script | Description |
 |--------|-------------|
-| `scripts/install` | **Full installer** - jailbreak, backup, download, flash. Use `--flash-only` to skip jailbreak/backup |
-| `scripts/jailbreak` | Enable SSH on a stock ASIAIR (network, no physical access) |
-| `scripts/backup` | Backup ASIAIR eMMC over SSH |
-| `scripts/flash-all` | Full flash: restore stock boot chain + write AraOS rootfs |
-| `scripts/flash-rootfs` | Flash rootfs image to p7 only |
-| `scripts/restore-stock` | Restore stock rootfs, or `--full` for complete recovery |
+| `scripts/install` | **Installer** - download, back up, then write the mainline kernel (p3) + Debian rootfs (p7) over Maskrom/UMS |
+| `scripts/backup` | Back up the ASIAIR eMMC over Maskrom/UMS (`--full` adds the 222 GB data partition + swap) |
+| `scripts/restore-stock` | Restore stock p3 + p7 from a backup over Maskrom/UMS, or `--full` for the whole boot chain |
+| `scripts/flash-all` | Legacy Loader-mode flash (rk-flashtool): restore stock boot chain + write AraOS rootfs |
+| `scripts/flash-rootfs` | Legacy Loader-mode flash of a rootfs image to p7 only |
 | `scripts/reset-device` | Reboot the device via USB |
 | `scripts/status` | Check if a device is connected and its mode |
 | `scripts/build/rootfs-setup.sh` | Configure a debootstrap rootfs for the ASIAIR |
@@ -236,6 +250,16 @@ sudo ./rk-flashtool -h
 - Try a different USB cable (some USB-C cables are charge-only)
 - The ASIAIR must be in Maskrom or Loader mode, not booted normally
 
+### No USB disk appears after `rk-flashtool db`
+
+The installer puts the device in Maskrom, sends the UMS boot-mode loader, then
+waits for a `2207:0010` USB disk. If `db` runs but no disk appears, the stock
+U-Boot did not honour the UMS boot-mode register (unproven on the ASIAIR Plus;
+see [`tools/ums-bootmode/README.md`](tools/ums-bootmode/README.md)). Re-enter
+Maskrom cleanly (eMMC short) and retry; as a fallback use the Loader-mode
+`flash-all`/`flash-rootfs` path and the manual recovery in
+[`flashtool-recovery.md`](hardware/asiair-plus-rk3568-256g/flashtool-recovery.md).
+
 ### SSH connection refused after flash
 
 - Wait 30-60 seconds for first boot to complete
@@ -244,7 +268,11 @@ sudo ./rk-flashtool -h
 
 ### Need to recover from a bad flash
 
-If the device won't boot at all, first try [Loader mode](#entering-loader-mode) and `sudo scripts/restore-stock`. If it won't enter Loader mode, enter Maskrom mode and run `sudo scripts/restore-stock --full`. The stock boot chain in your backup will always work.
+Enter [Maskrom mode](#entering-maskrom-mode) and run `sudo scripts/restore-stock`
+(add `--full` to also restore the boot chain and GPT). The stock firmware in
+your backup always works. Both the 256 GB and 32 GB models are handled: the
+scripts read each partition's offset from the live GPT, so restoring p3/p7
+never depends on the model.
 
 ## License
 

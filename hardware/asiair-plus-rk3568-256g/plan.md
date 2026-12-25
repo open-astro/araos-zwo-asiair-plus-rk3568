@@ -4,13 +4,15 @@ Goal: Replace stock ASIAIR Plus firmware with Debian + AlpacaBridge, with full
 hardware support (USB, DC power ports, WiFi, BT, LEDs, button) and the ability
 to restore to stock at any time.
 
-**Prerequisite:** ASIAIR must be jailbroken for SSH access using
-[open-astro/ASIAIRJailbreak](https://github.com/open-astro/ASIAIRJailbreak)
-before any of this work is possible.
+**Prerequisite:** none beyond physical access. Backup and install run over
+Maskrom + UMS boot-mode (`scripts/lib/asiair.sh`, `tools/ums-bootmode/`): no
+jailbreak, no SSH. The old jailbreak prerequisite has been removed.
 
-**Approach:** Stock kernel (4.19.219) + Debian Trixie userland. Only the rootfs
-partition (p7) is replaced. Stock bootloader, kernel, DTB, and partition table
-are preserved unchanged. Mainline kernel migration is a future project.
+**Approach:** mainline Linux 6.18 kernel + Debian Trixie userland. The kernel
+boot image (p3) and the rootfs (p7) are replaced; the stock bootloader, U-Boot,
+and partition table are preserved unchanged. (The earlier stock-kernel 4.19
+approach, replacing only p7, remains available via the legacy Loader-mode
+`flash-all`/`flash-rootfs` scripts for stock-kernel releases.)
 
 ---
 
