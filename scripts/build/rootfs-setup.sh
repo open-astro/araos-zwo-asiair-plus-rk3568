@@ -466,11 +466,13 @@ else
     # whenever hci0 appears (udev pulls in bluetooth.target).
     cat > "$ROOTFS/etc/systemd/system/openastro-bt-addr.service" << 'EOF'
 [Unit]
-Description=OpenAstro: set the per-unit Bluetooth address
-After=sys-subsystem-bluetooth-devices-hci0.device
+Description=OpenAstro: configure and power on the Bluetooth adapter
+After=sys-subsystem-bluetooth-devices-hci0.device bluetooth.service
+Wants=bluetooth.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=120
 ExecStart=/usr/local/sbin/openastro-bt-addr apply
 
 [Install]
