@@ -89,6 +89,20 @@ AlpacaBridge portal's WiFi card.
 
 > The hotspot uses 5 GHz channel 36 (matching the other AraOS boards), verified working on ASIAIR hardware with the stock bcmdhd driver (2026-08-09 live test, `AP-ENABLED` at 5180 MHz). If your regulatory domain disallows it, switch the profile to 2.4 GHz (`band=bg`, `channel=6`) in `/etc/NetworkManager/system-connections/openastro-ap.nmconnection`, or use the AlpacaBridge web portal's WiFi card.
 
+### Use the whole system disk
+
+The system partition is 7 GB. Images up to v2026.12.19 use only 4 GB of it.
+Newer images grow to the full size by themselves on the first boot.
+
+If your unit runs an older image, you don't need to flash it again. Log in and
+run this once. It takes a few seconds and keeps your files and settings:
+
+```bash
+sudo resize2fs /dev/mmcblk0p7
+```
+
+`df -h /` then shows about 7 GB instead of 4 GB.
+
 ### Entering Maskrom mode
 
 Installing, backing up and restoring all read and write the whole eMMC through

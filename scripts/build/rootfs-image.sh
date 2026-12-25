@@ -3,6 +3,8 @@ set -e
 
 # Build an ext4 rootfs image from the Trixie rootfs directory.
 # The resulting image can be flashed to the ASIAIR with scripts/flash-rootfs.
+# 4 GiB filesystem, grown to fill the 7 GB p7 on first boot (x-systemd.growfs
+# in fstab).
 #
 # Prerequisites:
 #   - Debian rootfs at $BASEDIR/asiair-rootfs (from debootstrap + rootfs-setup.sh)

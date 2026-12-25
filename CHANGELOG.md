@@ -17,11 +17,13 @@ Orange Pi 6 Plus) is released together under the same version.
   - The UMS boot-mode loader built from this repo's `blobs/rk356x_spl_loader_v1.23.114.bin` is byte-identical (sha256 `5ca5b797…`) to the one proven on the SynLink (RK3566 and RK3568 share the SPL loader and PMU_GRF boot-mode register). The end-to-end UMS path is not yet exercised on an ASIAIR Plus; if no `2207:0010` USB disk appears after `db`, fall back to the Loader-mode recovery.
 - **Mainline Linux 6.18 kernel is now the default** (merged from `mainline-6.18`). AraOS installs the mainline kernel boot image to p3 and the Debian rootfs to p7; the stock bootloader and U-Boot are kept.
 - **Both eMMC models supported by the same scripts.** `check_layout` pins the fixed early partitions (p1-p4, p5 start) and the fixed p6/p7 sizes, and reads every offset from the live GPT, so the 256 GB and 32 GB layouts (rootfs at 0x1BD38000 vs 0x02938000) both validate; writes resolve partitions by GPT name. `restore-stock --full` refuses a backup whose GPT describes a different eMMC size. Verified on loopback against the real 256 GB GPT and a synthesized 32 GB layout, with malformed layouts rejected.
+- **AlpacaBridge pinned to 5.0.2** (was unpinned; the v1.2 image shipped 3.5.1). `rootfs-setup.sh` installs `alpacabridge=$ALPACABRIDGE_VERSION` (default `5.0.2`) so rebuilds are reproducible; set `ALPACABRIDGE_VERSION=` (empty) for the latest from apt.openastro.net. Upgrading an installed unit to 5.0.2 was verified on ASIAIR Plus hardware on 2026-11-24 (service active, portal on :6800).
 
 ### Removed
 - **The jailbreak** (`jailbreak/`, `scripts/jailbreak`, and the installer's jailbreak + SSH-backup step). It is no longer needed now that backup and install run over Maskrom/UMS, and it bundled a third party's OTA payload. The upstream project remains at [open-astro/ASIAIRJailbreak](https://github.com/open-astro/ASIAIRJailbreak) for anyone who wants SSH on stock firmware.
 
-- **AlpacaBridge pinned to 5.0.2** (was unpinned; the v1.2 image shipped 3.5.1). `rootfs-setup.sh` installs `alpacabridge=$ALPACABRIDGE_VERSION` (default `5.0.2`) so rebuilds are reproducible; set `ALPACABRIDGE_VERSION=` (empty) for the latest from apt.openastro.net. Upgrading an installed unit to 5.0.2 was verified on ASIAIR Plus hardware on 2026-11-24 (service active, portal on :6800).
+### Fixed
+- **The system disk stayed at 4 GiB on a 7 GB partition** (`scripts/build/rootfs-setup.sh`): the image holds a 4 GiB filesystem and nothing made it bigger. The root line in `/etc/fstab` now has `x-systemd.growfs`, so systemd grows it to fill p7 on the first boot, as the SynLink image does. On a unit that is already installed, run `sudo resize2fs /dev/mmcblk0p7` once; see the README.
 
 ## [v2026.12.19] - 2026-12-19
 
