@@ -11,6 +11,11 @@ Orange Pi 6 Plus) is released together under the same version.
 
 ## [Unreleased]
 
+## [v2026.12.25] - 2026-12-25
+
+### Added
+- **First mainline-kernel release.** AraOS now ships a mainline Linux **6.18.43** (Armbian `current-rockchip64`) image alongside the stock ZWO 4.19 kernel. The release provides `boot-mainline.img` (p3 Android boot image) and `rootfs-mainline.img.gz`; `scripts/install` / `scripts/flash-all` auto-detect the flavor and flash both p3 and p7. Build it yourself with `KERNEL_FLAVOR=mainline`. Verified end-to-end on ASIAIR Plus (256 GB) hardware on 2026-12-25 — boot, root-fs grow, Wi-Fi hotspot, Bluetooth, and AlpacaBridge all working. Shipped as a **pre-release** (opt-in via `OPENASTRO_RELEASE=v2026.12.25`); stock stays the default install.
+
 ### Changed
 - **AlpacaBridge pinned to 7.0.0~beta5** (the 7.0.0 beta line). `rootfs-setup.sh` enables the apt.openastro.net `beta` component alongside `main` and installs `alpacabridge=$ALPACABRIDGE_VERSION` (default `7.0.0~beta5`) so rebuilds are reproducible; override with `ALPACABRIDGE_VERSION=<ver>`, or set it empty for the latest. (Earlier the pin was `5.0.2`; the repo's `main` component no longer carries it.)
 
