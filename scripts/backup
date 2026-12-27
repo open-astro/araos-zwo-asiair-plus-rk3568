@@ -6,7 +6,10 @@
 # It streams each partition over SSH directly to local storage.
 #
 # Usage:
-#   scripts/backup [user@host] [backup_dir]
+#   scripts/backup [--system-only] [user@host] [backup_dir]
+#
+#   --system-only   leave out p5, the partition with your photos (222 GB on
+#                   the 256 GB model); the rest is ~7.7 GB
 #
 # Examples:
 #   scripts/backup pi@asiair
@@ -19,8 +22,20 @@
 
 set -euo pipefail
 
+SYSTEM_ONLY=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --system-only) SYSTEM_ONLY=1; shift ;;
+        -*) echo "Unknown option: $1" >&2
+            echo "Usage: $0 [--system-only] [user@host] [backup_dir]" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
 REMOTE="${1:-pi@asiair}"
 REPODIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib/photos.sh
+. "$REPODIR/scripts/lib/photos.sh"
+trap '[ -z "$PHOTOS_PARTIAL" ] || rm -f "$PHOTOS_PARTIAL"' EXIT
 BACKUP_DIR="${2:-$REPODIR/asiair-backup}"
 PASS="${ASIAIR_PASS:-raspberry}"
 DATE=$(date +%Y%m%d)
@@ -76,6 +91,11 @@ if ls "$BACKUP_DIR/${DATE}_"* >/dev/null 2>&1; then
     echo "ERROR: $BACKUP_DIR already has a backup from $DATE; not overwriting it."
     echo "Move it aside or pass a different backup_dir."
     exit 1
+fi
+
+# 8.5 GB: everything except p5 and swap.
+if [ "$SYSTEM_ONLY" = 0 ]; then
+    photos_space_check "$BACKUP_DIR" 8500000000 || exit 1
 fi
 
 ok_count=0
@@ -151,17 +171,6 @@ pull_backup "p4 - recovery (32 MB)" \
     "dd if=${DEVICE}p4 bs=4M 2>/dev/null" \
     "p4_recovery.bin"
 
-# p5 - asiair (222 GB) - back up VFAT header only
-echo "--- p5 - asiair (222 GB VFAT image storage) ---"
-echo "  NOTE: Backing up first 64 MB only (VFAT header + FAT tables)."
-echo "  For a full image backup, run separately:"
-echo "    $SSH_CMD $REMOTE 'echo $PASS | sudo -S dd if=${DEVICE}p5 bs=4M 2>/dev/null | gzip' > p5_full.gz"
-echo ""
-
-pull_backup "p5 - asiair VFAT header (first 64 MB)" \
-    "dd if=${DEVICE}p5 bs=4M count=16 2>/dev/null" \
-    "p5_asiair_header.bin"
-
 pull_backup "p6 - pi (512 MB, /home/pi)" \
     "dd if=${DEVICE}p6 bs=4M 2>/dev/null" \
     "p6_pi.bin"
@@ -174,6 +183,20 @@ pull_backup "p7 - rootfs (7 GB, stock root filesystem)" \
 # p8 - swap - skip
 echo "--- p8 - swap (3.4 GB) ---"
 echo "  Skipping: recreatable with mkswap."
+echo ""
+
+# p5 last: it takes far longer than everything else together.
+echo "--- p5 - asiair (your photos) ---"
+if [ "$SYSTEM_ONLY" = 1 ]; then
+    echo "  Your photos are NOT included (--system-only). Saving the first 64 MB only."
+    pull_backup "p5 - asiair VFAT header (first 64 MB)" \
+        "dd if=${DEVICE}p5 bs=4M count=16 2>/dev/null" \
+        "p5_asiair_header.bin"
+elif pull_photos "$BACKUP_DIR/${DATE}_p5_asiair.bin"; then
+    ok_count=$((ok_count + 1))
+else
+    fail_count=$((fail_count + 1))
+fi
 echo ""
 
 # ============================================================

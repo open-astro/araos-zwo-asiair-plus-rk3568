@@ -51,13 +51,13 @@ sudo scripts/install
 The installer handles everything automatically:
 
 1. **Jailbreaks** your ASIAIR to enable SSH (over the network, no physical access)
-2. **Backs up** all partitions over SSH (~7.7 GB) - your only way back to stock
+2. **Backs up** all partitions except swap over SSH, your photos included - your only way back to stock. On the 256 GB model that is about 230 GB, so have that much free. Use `sudo scripts/install --system-only` to leave your photos out (~7.7 GB)
 3. **Downloads** the AraOS image from GitHub Releases
 4. **Sets up the WiFi hotspot** - enabled by default like the other AraOS boards: the unit broadcasts its own network (like the stock ASIAIR); join it and reach the unit at `astro@172.24.1.1`. SSID `OpenAstro-XXXX` (XXXX = last 4 of the WiFi MAC), password `12345678`; change it later from the AlpacaBridge portal, override with `OPENASTRO_SSID`/`OPENASTRO_PSK`/`OPENASTRO_COUNTRY`, or set `OPENASTRO_WIFI=no` to skip and use wired Ethernet only
 5. **Pauses** and asks you to enter Loader mode (see [Entering Loader mode](#entering-loader-mode))
 6. **Flashes** the stock boot chain from your backup + AraOS rootfs
 
-Total time: ~15 minutes (mostly waiting for the backup transfer).
+Total time: ~15 minutes with `--system-only`. With your photos it can take hours, because the whole photo partition is copied over the network. Connect the ASIAIR by Ethernet if you can, and don't take pictures with it until the backup is done.
 
 > The install/flash scripts check GitHub for the latest AraOS release on startup (a quick probe, capped at 15 seconds). When offline they fall back to the newest image already downloaded to `images/`; passing an image path explicitly (`sudo scripts/flash-rootfs path/to/image.img.gz`) skips the check entirely.
 
@@ -126,6 +126,17 @@ Check with `./rk-flashtool ld`: it should list `Vid=0x2207,Pid=0x350a ... Loader
 When a flash or restore finishes, the device resets and boots; it beeps once
 the OS is up and working.
 
+### Get your photos out of a backup
+
+`scripts/restore-stock` doesn't put photos back. Open the photo file from the backup on a Linux computer and copy them out:
+
+```bash
+sudo mkdir -p /mnt/asiair-photos
+sudo mount -o ro,loop asiair-backup/20261227_p5_asiair.bin /mnt/asiair-photos
+```
+
+Use your own file's date. When you're done, run `sudo umount /mnt/asiair-photos`.
+
 ### Restore Stock Firmware
 
 To go back to the original ZWO firmware at any time:
@@ -190,9 +201,9 @@ sudo scripts/flash-rootfs
 
 | Script | Description |
 |--------|-------------|
-| `scripts/install` | **Full installer** - jailbreak, backup, download, flash. Use `--flash-only` to skip jailbreak/backup |
+| `scripts/install` | **Full installer** - jailbreak, backup, download, flash. Use `--flash-only` to skip jailbreak/backup, `--system-only` to leave your photos out of the backup |
 | `scripts/jailbreak` | Enable SSH on a stock ASIAIR (network, no physical access) |
-| `scripts/backup` | Backup ASIAIR eMMC over SSH |
+| `scripts/backup` | Backup ASIAIR eMMC over SSH, photos included. `--system-only` leaves them out |
 | `scripts/flash-all` | Full flash: restore stock boot chain + write AraOS rootfs |
 | `scripts/flash-rootfs` | Flash rootfs image to p7 only |
 | `scripts/restore-stock` | Restore stock rootfs, or `--full` for complete recovery |

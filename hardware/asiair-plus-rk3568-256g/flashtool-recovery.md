@@ -158,7 +158,7 @@ sudo ./rk-flashtool wl 0x4000  asiair-backup/20260423_p1_uboot.bin
 sudo ./rk-flashtool wl 0x6000  asiair-backup/20260423_p2_misc.bin
 sudo ./rk-flashtool wl 0x8000  asiair-backup/20260423_p3_boot.bin
 sudo ./rk-flashtool wl 0x28000 asiair-backup/20260423_p4_recovery.bin
-sudo ./rk-flashtool wl 0x38000 asiair-backup/20260423_p5_asiair_header.bin  # first 64 MB only
+sudo ./rk-flashtool wl 0x38000 asiair-backup/20260423_p5_asiair_header.bin  # first 64 MB only (--system-only and older backups)
 sudo ./rk-flashtool wlx pi asiair-backup/20260423_p6_pi.bin
 sudo ./rk-flashtool wlx rootfs asiair-backup/20260423_p7_rootfs.bin
 sudo ./rk-flashtool wlx swap asiair-backup/20260423_p8_swap.bin        # if backup exists
@@ -171,10 +171,12 @@ sudo ./rk-flashtool rd
 - The rootfs image (p7) is 7 GB. USB writes of files this large may time out.
   If the rootfs was never modified (e.g., only the bootloader was changed), it
   does not need to be restored.
-- p5 (asiair) is 222 GB - only the first 64 MB header was backed up. The full
-  partition contains ASIAIR capture data (FITS files, darks, etc.) and is too
-  large for a sector-level backup. The VFAT filesystem header is enough to make
-  it mountable; user data must be restored separately.
+- p5 (asiair) is 222 GB of ASIAIR capture data (FITS files, darks, etc.).
+  `scripts/backup` saves all of it as `*_p5_asiair.bin`. Backups made with
+  `--system-only`, or before that was the default, have only the first 64 MB
+  (`*_p5_asiair_header.bin`), enough to make it mountable but with no photos.
+  To get photos out of the full file, see "Get your photos out of a backup" in
+  the main README.
 - p8 (swap) can be recreated if no backup exists: boot into Linux and run
   `mkswap /dev/mmcblk0p8`. The stock fstab enables it automatically.
 
@@ -227,7 +229,7 @@ sudo ./rk-flashtool wl 0x4000 asiair-backup/20260423_p1_uboot.bin
 sudo ./rk-flashtool wl 0x6000  asiair-backup/20260423_p2_misc.bin
 sudo ./rk-flashtool wl 0x8000  asiair-backup/20260423_p3_boot.bin
 sudo ./rk-flashtool wl 0x28000 asiair-backup/20260423_p4_recovery.bin
-sudo ./rk-flashtool wl 0x38000 asiair-backup/20260423_p5_asiair_header.bin  # first 64 MB only
+sudo ./rk-flashtool wl 0x38000 asiair-backup/20260423_p5_asiair_header.bin  # first 64 MB only (--system-only and older backups)
 
 # 7. (Optional) Restore pi, rootfs, swap - only if they were modified
 # sudo ./rk-flashtool wlx pi asiair-backup/20260423_p6_pi.bin
