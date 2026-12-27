@@ -20,6 +20,7 @@ fi
 #   sudo scripts/install              # full: jailbreak + backup + download + flash
 #   sudo scripts/install --flash-only # skip jailbreak/backup (already have a backup)
 #   sudo scripts/install --rebackup   # force a fresh backup even if one exists
+#   sudo scripts/install --system-only # leave your photos (p5) out of the backup
 #   sudo scripts/install --no-wifi    # skip the WiFi hotspot setup (wired only)
 #
 # An existing stock backup is never overwritten unless --rebackup is given, so
@@ -31,6 +32,8 @@ REPODIR="$(cd "$(dirname "$0")/.." && pwd)"
 TOOL="$REPODIR/rk-flashtool"
 # shellcheck source=lib/wifi.sh
 . "$REPODIR/scripts/lib/wifi.sh"
+# shellcheck source=lib/photos.sh
+. "$REPODIR/scripts/lib/photos.sh"
 BACKUP_DIR="$REPODIR/asiair-backup"
 JAILBREAK_DIR="$REPODIR/jailbreak"
 IMAGES_DIR="$REPODIR/images"
@@ -40,16 +43,18 @@ resolve_release "$IMAGES_DIR"
 CLEANUP_TMP=""
 FLASH_ONLY=false
 REBACKUP=false
+SYSTEM_ONLY=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --flash-only) FLASH_ONLY=true; shift ;;
         --rebackup)   REBACKUP=true; shift ;;
+        --system-only) SYSTEM_ONLY=true; shift ;;
         --no-wifi)    export OPENASTRO_WIFI=no; shift ;;
         *) break ;;
     esac
 done
 
-trap 'rm -f "$CLEANUP_TMP"' EXIT
+trap 'rm -f "$CLEANUP_TMP" "$PHOTOS_PARTIAL"' EXIT
 
 # --- Helpers ---
 
@@ -171,7 +176,13 @@ else
     echo "========================================"
     echo ""
     echo "Streaming all ASIAIR partitions over SSH."
-    echo "This will take several minutes (~7.7 GB)."
+    if $SYSTEM_ONLY; then
+        echo "This will take several minutes (~7.7 GB)."
+        echo "Your photos are NOT included (--system-only)."
+    else
+        echo "This includes your photos, so it can take hours (~230 GB on the"
+        echo "256 GB model). To leave them out, stop and run: $0 --system-only"
+    fi
     echo ""
     echo "This backup is your ONLY way to restore stock firmware."
     echo "ZWO does not distribute firmware images."
@@ -203,6 +214,23 @@ else
         DO_BACKUP=false
     else
         DO_BACKUP=true
+    fi
+
+    # An older backup has no photos in it. This unit is still stock (it was
+    # just jailbroken), so add them; the stock files are left as they are.
+    DO_PHOTOS=false
+    if ! $SYSTEM_ONLY; then
+        if $DO_BACKUP; then
+            DO_PHOTOS=true
+        elif ! ls "$BACKUP_DIR"/*_p5_asiair.bin >/dev/null 2>&1; then
+            echo ""
+            echo "That backup does not include your photos, so they are added now."
+            DO_PHOTOS=true
+        fi
+    fi
+    if $DO_PHOTOS; then
+        EXTRA=0; $DO_BACKUP && EXTRA=8500000000
+        photos_space_check "$BACKUP_DIR" "$EXTRA" || exit 1
     fi
 
     ok_count=0
@@ -260,11 +288,23 @@ else
     pull_backup "p7 - Rootfs" \
         "dd if=${DEVICE}p7 bs=4M 2>/dev/null" \
         "p7_rootfs.bin"
+    fi
 
+    if $DO_PHOTOS; then
+        echo ""
+        if pull_photos "$BACKUP_DIR/${DATE}_p5_asiair.bin"; then
+            ok_count=$((ok_count + 1))
+        else
+            fail_count=$((fail_count + 1))
+        fi
+    fi
+
+    if $DO_BACKUP || $DO_PHOTOS; then
     echo ""
     if [ "$fail_count" -gt 0 ]; then
         echo "WARNING: $fail_count backup(s) failed!"
-        echo "A complete backup is required to restore stock firmware later."
+        echo "A complete backup is required to restore stock firmware later,"
+        echo "and to keep your photos if the photo partition is ever formatted."
         prompt_continue "Continue anyway?"
     else
         TOTAL=$(du -sh "$BACKUP_DIR" | cut -f1)

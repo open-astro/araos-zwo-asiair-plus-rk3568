@@ -11,6 +11,9 @@ Orange Pi 6 Plus) is released together under the same version.
 
 ## [Unreleased]
 
+### Changed
+- **Backups now include your photos** (`scripts/backup`, `scripts/install`): p5, the photo partition, is copied in full instead of only its first 64 MB, because Ara may format it to store its own images. That is about 230 GB in total on the 256 GB model. `--system-only` gives the old ~7.7 GB backup. If the installer finds an older backup without photos, it adds them and leaves the rest as it is.
+
 ## [v2026.12.25] - 2026-12-25
 
 ### Added
