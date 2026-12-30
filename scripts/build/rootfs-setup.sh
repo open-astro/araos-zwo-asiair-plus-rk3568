@@ -260,6 +260,43 @@ WantedBy=multi-user.target
 EOF
 chroot "$ROOTFS" /bin/bash -c "systemctl enable openastro-ssid"
 
+# --- Saved WiFi before the hotspot at boot ---
+# Both use wlan0, and NetworkManager started the hotspot before it had tried a
+# saved network, so the unit didn't rejoin it after a reboot. See the script.
+install -m 755 "$REPODIR/scripts/build/openastro-hotspot-hold" \
+    "$ROOTFS/usr/local/sbin/openastro-hotspot-hold"
+cat > "$ROOTFS/etc/systemd/system/openastro-hotspot-hold.service" << 'EOF'
+[Unit]
+Description=OpenAstro: hold the hotspot while a saved WiFi network connects
+After=local-fs.target openastro-ssid.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/sbin/openastro-hotspot-hold prepare
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > "$ROOTFS/etc/systemd/system/openastro-hotspot-release.service" << 'EOF'
+[Unit]
+Description=OpenAstro: start the hotspot if no saved WiFi network connects
+After=NetworkManager.service openastro-hotspot-hold.service
+Wants=NetworkManager.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/openastro-hotspot-hold release
+ExecStopPost=-/usr/local/sbin/openastro-hotspot-hold unhold
+RuntimeMaxSec=180
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chroot "$ROOTFS" /bin/bash -c "systemctl enable openastro-hotspot-hold openastro-hotspot-release"
+
 # --- NetworkManager ---
 # NM manages ALL interfaces (fleet policy), ethernet included: with no
 # ifupdown/systemd-networkd config in this rootfs, eth0 falls to NM's
@@ -588,12 +625,13 @@ fi
 # Set INSTALL_ALPACABRIDGE=no to skip.
 #
 # Pinned so a rebuild ships the version that was tested, not whatever apt
-# has that day. Currently the 7.0.0 beta, which lives in the repo's "beta"
-# component (enabled in the deb line below alongside main). Override with
-# ALPACABRIDGE_VERSION=<ver>, or set it empty (ALPACABRIDGE_VERSION=) to take
-# the latest from the repo.
+# has that day. Override with ALPACABRIDGE_VERSION=<ver>, or set it empty
+# (ALPACABRIDGE_VERSION=) to take the latest stable from the repo. Only a beta
+# version (*~beta*) adds the repo's "beta" component next to main.
 INSTALL_ALPACABRIDGE="${INSTALL_ALPACABRIDGE:-yes}"
-ALPACABRIDGE_VERSION="${ALPACABRIDGE_VERSION-7.0.0~beta5}"
+ALPACABRIDGE_VERSION="${ALPACABRIDGE_VERSION-7.0.0}"
+ALPACABRIDGE_COMPONENTS=main
+case "$ALPACABRIDGE_VERSION" in *~beta*) ALPACABRIDGE_COMPONENTS="main beta" ;; esac
 if [ "$INSTALL_ALPACABRIDGE" = yes ]; then
     echo "Configuring apt.openastro.net repository..."
     # Fetch + dearmor the keyring on the build host: the image does not ship
@@ -607,7 +645,7 @@ if [ "$INSTALL_ALPACABRIDGE" = yes ]; then
     if curl -fsSL https://apt.openastro.net/repo/openastro-archive-keyring.gpg \
         | gpg --dearmor --yes -o "$ROOTFS/usr/share/keyrings/openastro-archive-keyring.gpg"; then
         if chroot "$ROOTFS" /bin/bash -c "
-            echo \"deb [arch=\$(dpkg --print-architecture) signed-by=/usr/share/keyrings/openastro-archive-keyring.gpg] https://apt.openastro.net trixie main beta\" \
+            echo \"deb [arch=\$(dpkg --print-architecture) signed-by=/usr/share/keyrings/openastro-archive-keyring.gpg] https://apt.openastro.net trixie $ALPACABRIDGE_COMPONENTS\" \
                 > /etc/apt/sources.list.d/openastro.list
             apt-get update -qq
         "; then

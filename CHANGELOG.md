@@ -12,6 +12,9 @@ Orange Pi 6 Plus) is released together under the same version.
 ## [Unreleased]
 
 ### Changed
+- **AlpacaBridge 7.0.0** (the finished release) is preinstalled. The image follows only the stable packages now; `rootfs-setup.sh` adds the `beta` component only when `ALPACABRIDGE_VERSION` is a beta.
+- **Saved WiFi networks get a head start at boot** (`scripts/build/openastro-hotspot-hold`): the hotspot shares `wlan0` with them and could start first, so the unit didn't rejoin a saved network after a restart. It now waits up to about 30 s for the saved network. With no saved network the hotspot starts right away. Tested on the SynLink, not yet on this board. On the stock kernel, whose driver adds a second interface (`uap0`), a network saved in AlpacaBridge may be tied to that one, and then the wait does not apply.
+- **README**: says plainly that this board runs its hotspot or joins a WiFi network, not both, and how to have both with Ethernet.
 - **Backups now include your photos** (`scripts/backup`, `scripts/install`): p5, the photo partition, is copied in full instead of only its first 64 MB, because Ara may format it to store its own images. That is about 230 GB in total on the 256 GB model. `--system-only` gives the old ~7.7 GB backup. If the installer finds an older backup without photos, it adds them and leaves the rest as it is.
 
 ## [v2026.12.25] - 2026-12-25
