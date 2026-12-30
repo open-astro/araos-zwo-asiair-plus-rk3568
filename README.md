@@ -97,7 +97,7 @@ the same place each get a unique hotspot name.
 ### WiFi: hotspot and your home network
 
 **Can it do both at the same time? No.** The ASIAIR Plus (RK3568) either runs
-its hotspot or joins your WiFi network. AraOS uses one WiFi interface for both.
+its hotspot or joins your WiFi network. Both share one WiFi radio.
 The ASIAIR Plus with the CM4 board is different:
 [its image](https://github.com/open-astro/araos-zwo-asiair-plus-cm4) can do both.
 
@@ -107,10 +107,15 @@ The ASIAIR Plus with the CM4 board is different:
   open `http://172.24.1.1:6800`.
 - **No saved network in range**, for example at a dark site: the hotspot is the
   fallback.
-- **After a restart**, the ASIAIR can come up on its hotspot even though your
-  network is saved. This was seen on the SynLink, which sets up WiFi the same
-  way. If `openastro.local` doesn't answer, look for the hotspot, join it and
-  pick your network again in AlpacaBridge.
+- **After a restart**, the ASIAIR looks for your saved network for about 30
+  seconds, then starts the hotspot if it can't join. If your router comes on
+  later than that, for example after a power cut, restart the ASIAIR or join
+  the hotspot and pick your network in AlpacaBridge. (Images up to `v2026.12.25`
+  don't wait and can start on the hotspot even with your router in range.)
+  This applies to the mainline-kernel image. On the stock-kernel image the ZWO
+  driver adds a second WiFi interface (`uap0`), and a network saved in
+  AlpacaBridge may use that one, so the wait may not apply. We haven't tested
+  which one a restart ends on there.
 
 **To have both, connect the ASIAIR to your network with Ethernet.** The hotspot
 then stays on.

@@ -1,0 +1,150 @@
+#!/bin/sh
+# Give saved WiFi networks a head start over the hotspot at boot.
+#
+# The hotspot and the saved networks share wlan0. NetworkManager starts the
+# hotspot about 3 s after the radio is ready, often before a scan has found the
+# router, and then stays on it: a saved network was not rejoined after a reboot
+# (seen on the SynLink, 2026-12-29).
+#
+#   prepare   before NetworkManager: if a network is saved, hold the hotspot.
+#   release   after NetworkManager: wait for the saved network, up to HOLD
+#             seconds (or JOIN if it is still connecting), then let go.
+#   unhold    let go now (also the safety net if release dies).
+#
+# The hold is a copy of the hotspot profile with autoconnect off in /run, which
+# NetworkManager prefers over the one in /etc. The profile in /etc is not
+# changed, and a power cut or reboot clears the hold. It works at boot only and
+# never touches a connection that is up.
+#
+# If the hotspot is edited during the hold, the copy's [.nmmeta] line makes
+# NetworkManager save to the original file, not to a second one. nmcli would
+# also save the hold's autoconnect=false; HELD_PRIO marks that so repair() can
+# undo it. AlpacaBridge sets autoconnect itself, so turning the hotspot off there
+# is kept. (Don't mark the copy with a [user] section: a hotspot edit without a
+# new password then loses the saved one.)
+IFACE=wlan0
+HOLD=30
+JOIN=60
+ETC="${NM_ETC:-/etc/NetworkManager/system-connections}"
+RUN="${NM_RUN:-/run/NetworkManager/system-connections}"
+MARK="${NM_MARK:-/run/openastro-hotspot-hold}"   # exists until the hold is really gone
+HELD_PRIO=-997
+AP_PRIO=-10
+
+log() { echo "$*"; }
+now() { cut -d. -f1 /proc/uptime; }
+
+# get FILE SECTION KEY: a value from a NetworkManager keyfile
+get() {
+    awk -v want="$2" -v key="$3" '
+        /^\[/ { s = $0; gsub(/[][]/, "", s); if (s == "802-11-wireless") s = "wifi"; next }
+        s == want && index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' "$1"
+}
+
+# kind FILE: "ap", "client", or nothing if it doesn't start by itself on wlan0
+kind() {
+    case "$(get "$1" connection type)" in wifi|802-11-wireless) ;; *) return ;; esac
+    case "$(get "$1" connection autoconnect)" in false|no|0) return ;; esac
+    case "$(get "$1" connection interface-name)" in ''|"$IFACE") ;; *) return ;; esac
+    case "$(get "$1" wifi mode)" in ap) echo ap ;; ''|infrastructure) echo client ;; esac
+}
+
+held() { [ -e "$MARK" ]; }
+
+# Turn autoconnect back on in a hotspot profile that was saved with the hold in it.
+repair() {
+    for f in "$ETC"/*.nmconnection; do
+        [ -f "$f" ] && [ "$(get "$f" wifi mode)" = ap ] || continue
+        [ "$(get "$f" connection autoconnect-priority)" = "$HELD_PRIO" ] || continue
+        # NetworkManager ignores hidden files, so a half-written one does no harm.
+        (umask 077; sed -e '/^autoconnect=/d' -e "s/^autoconnect-priority=.*/autoconnect-priority=$AP_PRIO/" \
+            "$f" > "$ETC/.openastro-repair") && mv "$ETC/.openastro-repair" "$f" \
+            && log "hotspot autoconnect restored in $f"
+    done
+}
+
+prepare() {
+    repair
+    saved=0
+    for f in "$ETC"/*.nmconnection; do
+        [ -f "$f" ] && [ "$(kind "$f")" = client ] && saved=1
+    done
+    [ "$saved" = 1 ] || { log "no saved WiFi network: the hotspot starts right away"; return 0; }
+    mkdir -p "$RUN"
+    : > "$MARK"
+    n=0
+    for f in "$ETC"/*.nmconnection; do
+        [ -f "$f" ] && [ "$(kind "$f")" = ap ] || continue
+        # The copy only replaces the original if both carry the same uuid.
+        [ -n "$(get "$f" connection uuid)" ] || continue
+        n=$((n + 1))
+        copy="$RUN/openastro-hold-$n.nmconnection"
+        (umask 077
+            sed -e '/^autoconnect=/d' -e '/^autoconnect-priority=/d' \
+                -e "s/^\[connection\]\$/&\nautoconnect=false\nautoconnect-priority=$HELD_PRIO/" "$f" > "$copy.tmp" \
+                && printf '\n[.nmmeta]\nshadowed-storage=%s\n' "$f" >> "$copy.tmp") \
+            && mv "$copy.tmp" "$copy"
+    done
+    if ls "$RUN"/openastro-hold-*.nmconnection >/dev/null 2>&1; then
+        log "hotspot held while a saved WiFi network connects"
+    else
+        rm -f "$MARK"
+    fi
+    return 0
+}
+
+unhold() {
+    held || return 0
+    rm -f "$RUN"/openastro-hold-*.nmconnection
+    repair
+    # Keep the mark if the reload fails, so the service tries again. With
+    # NetworkManager stopped there is nothing to undo: it reads the files at start.
+    nmcli connection reload || ! systemctl -q is-active NetworkManager || return 1
+    rm -f "$MARK"
+}
+
+state() { nmcli -g GENERAL.STATE device show "$IFACE" 2>/dev/null | cut -d' ' -f1; }
+
+release() {
+    held || return 0
+    # Slow radios (ASIAIR Plus) can need a while to appear.
+    end=$(($(now) + 60))
+    while s=$(state); [ "${s:-0}" -lt 30 ] && [ "$(now)" -lt "$end" ]; do sleep 1; done
+    start=$(now); scan=0
+    while :; do
+        s=$(state); s=${s:-0}; t=$(($(now) - start))
+        if [ "$s" -eq 100 ]; then
+            log "$IFACE is up after $t s: $(nmcli -g GENERAL.CONNECTION device show "$IFACE")"
+            unhold; return
+        elif [ "$s" -gt 30 ]; then
+            [ "$t" -lt "$JOIN" ] || break
+        else
+            [ "$t" -lt "$HOLD" ] || break
+            # Look again now: NetworkManager's own scans get rarer over time.
+            if [ "$t" -ge "$scan" ]; then
+                nmcli device wifi rescan ifname "$IFACE" >/dev/null 2>&1
+                scan=$((t + 5))
+            fi
+        fi
+        sleep 1
+    done
+    log "no saved WiFi network after $t s: letting the hotspot start"
+    unhold; rc=$?
+    # NetworkManager starts it by itself; make sure if it doesn't.
+    i=0
+    while [ "$i" -lt 10 ]; do
+        s=$(state); [ "${s:-0}" -gt 30 ] && return "$rc"
+        sleep 1; i=$((i + 1))
+    done
+    for f in "$ETC"/*.nmconnection; do
+        [ -f "$f" ] && [ "$(kind "$f")" = ap ] || continue
+        log "starting the hotspot"
+        nmcli --wait 20 connection up uuid "$(get "$f" connection uuid)" && return "$rc"
+    done
+    return "$rc"
+}
+
+case "$1" in
+    prepare|release|unhold) "$1" ;;
+    *) echo "usage: $0 prepare|release|unhold" >&2; exit 2 ;;
+esac

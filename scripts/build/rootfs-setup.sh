@@ -260,6 +260,43 @@ WantedBy=multi-user.target
 EOF
 chroot "$ROOTFS" /bin/bash -c "systemctl enable openastro-ssid"
 
+# --- Saved WiFi before the hotspot at boot ---
+# Both use wlan0, and NetworkManager started the hotspot before it had tried a
+# saved network, so the unit didn't rejoin it after a reboot. See the script.
+install -m 755 "$REPODIR/scripts/build/openastro-hotspot-hold" \
+    "$ROOTFS/usr/local/sbin/openastro-hotspot-hold"
+cat > "$ROOTFS/etc/systemd/system/openastro-hotspot-hold.service" << 'EOF'
+[Unit]
+Description=OpenAstro: hold the hotspot while a saved WiFi network connects
+After=local-fs.target openastro-ssid.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/sbin/openastro-hotspot-hold prepare
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > "$ROOTFS/etc/systemd/system/openastro-hotspot-release.service" << 'EOF'
+[Unit]
+Description=OpenAstro: start the hotspot if no saved WiFi network connects
+After=NetworkManager.service openastro-hotspot-hold.service
+Wants=NetworkManager.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/openastro-hotspot-hold release
+ExecStopPost=-/usr/local/sbin/openastro-hotspot-hold unhold
+RuntimeMaxSec=180
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chroot "$ROOTFS" /bin/bash -c "systemctl enable openastro-hotspot-hold openastro-hotspot-release"
+
 # --- NetworkManager ---
 # NM manages ALL interfaces (fleet policy), ethernet included: with no
 # ifupdown/systemd-networkd config in this rootfs, eth0 falls to NM's
