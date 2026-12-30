@@ -85,8 +85,8 @@ the same place each get a unique hotspot name.
 
 **Connecting**
 
-- **On the hotspot** (`OpenAstro-XXXX`): `ssh astro@172.24.1.1`. This always
-  works: the access point starts automatically at every boot.
+- **On the hotspot** (`OpenAstro-XXXX`): `ssh astro@172.24.1.1`. This works
+  while the hotspot is on. It's off while the ASIAIR is joined to a WiFi network.
 - **On your network** (Ethernet or WiFi): `ssh astro@openastro.local`, or the
   IP address your router assigned. `.local` names work on macOS, iOS,
   Windows 10/11 and most Linux desktops.
@@ -94,12 +94,33 @@ the same place each get a unique hotspot name.
   (OpenWrt and GL.iNet do; many routers do not).
 - **If you change the hostname**, use `<new-name>.local`.
 
-Manage WiFi (join your own network, hotspot settings, country) from the
-AlpacaBridge portal's WiFi card.
+### WiFi: hotspot and your home network
+
+**Can it do both at the same time? No.** The ASIAIR Plus (RK3568) either runs
+its hotspot or joins your WiFi network. AraOS uses one WiFi interface for both.
+The ASIAIR Plus with the CM4 board is different:
+[its image](https://github.com/open-astro/araos-zwo-asiair-plus-cm4) can do both.
+
+- **Joined to your network**: the `OpenAstro-XXXX` hotspot is off. Open
+  `http://openastro.local:6800` from your network.
+- **Hotspot on**: the ASIAIR isn't on your WiFi network. Join the hotspot and
+  open `http://172.24.1.1:6800`.
+- **No saved network in range**, for example at a dark site: the hotspot is the
+  fallback.
+- **After a restart**, the ASIAIR can come up on its hotspot even though your
+  network is saved. This was seen on the SynLink, which sets up WiFi the same
+  way. If `openastro.local` doesn't answer, look for the hotspot, join it and
+  pick your network again in AlpacaBridge.
+
+**To have both, connect the ASIAIR to your network with Ethernet.** The hotspot
+then stays on.
+
+Join a network and change the hotspot or country in the WiFi card on
+AlpacaBridge's web page.
 
 [AlpacaBridge](https://github.com/open-astro/AlpacaBridge) comes preinstalled and updates via `apt` from apt.openastro.net. Its web portal manages devices, WiFi (scan/join networks, hotspot settings, regulatory country), and time sync.
 
-> The hotspot uses 5 GHz channel 36 (matching the other AraOS boards), verified working on ASIAIR hardware with the stock bcmdhd driver (2026-08-09 live test, `AP-ENABLED` at 5180 MHz). If your regulatory domain disallows it, switch the profile to 2.4 GHz (`band=bg`, `channel=6`) in `/etc/NetworkManager/system-connections/openastro-ap.nmconnection`, or use the AlpacaBridge web portal's WiFi card.
+> The hotspot uses 5 GHz channel 36, verified working on ASIAIR hardware with the stock bcmdhd driver (2026-08-09 live test, `AP-ENABLED` at 5180 MHz). If your regulatory domain disallows it, switch the profile to 2.4 GHz (`band=bg`, `channel=6`) in `/etc/NetworkManager/system-connections/openastro-ap.nmconnection`, or use the AlpacaBridge web portal's WiFi card.
 
 ### Use the whole system disk
 

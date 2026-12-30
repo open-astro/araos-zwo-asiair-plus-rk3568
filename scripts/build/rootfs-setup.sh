@@ -588,12 +588,13 @@ fi
 # Set INSTALL_ALPACABRIDGE=no to skip.
 #
 # Pinned so a rebuild ships the version that was tested, not whatever apt
-# has that day. Currently the 7.0.0 beta, which lives in the repo's "beta"
-# component (enabled in the deb line below alongside main). Override with
-# ALPACABRIDGE_VERSION=<ver>, or set it empty (ALPACABRIDGE_VERSION=) to take
-# the latest from the repo.
+# has that day. Override with ALPACABRIDGE_VERSION=<ver>, or set it empty
+# (ALPACABRIDGE_VERSION=) to take the latest stable from the repo. Only a beta
+# version (*~beta*) adds the repo's "beta" component next to main.
 INSTALL_ALPACABRIDGE="${INSTALL_ALPACABRIDGE:-yes}"
-ALPACABRIDGE_VERSION="${ALPACABRIDGE_VERSION-7.0.0~beta5}"
+ALPACABRIDGE_VERSION="${ALPACABRIDGE_VERSION-7.0.0}"
+ALPACABRIDGE_COMPONENTS=main
+case "$ALPACABRIDGE_VERSION" in *~beta*) ALPACABRIDGE_COMPONENTS="main beta" ;; esac
 if [ "$INSTALL_ALPACABRIDGE" = yes ]; then
     echo "Configuring apt.openastro.net repository..."
     # Fetch + dearmor the keyring on the build host: the image does not ship
@@ -607,7 +608,7 @@ if [ "$INSTALL_ALPACABRIDGE" = yes ]; then
     if curl -fsSL https://apt.openastro.net/repo/openastro-archive-keyring.gpg \
         | gpg --dearmor --yes -o "$ROOTFS/usr/share/keyrings/openastro-archive-keyring.gpg"; then
         if chroot "$ROOTFS" /bin/bash -c "
-            echo \"deb [arch=\$(dpkg --print-architecture) signed-by=/usr/share/keyrings/openastro-archive-keyring.gpg] https://apt.openastro.net trixie main beta\" \
+            echo \"deb [arch=\$(dpkg --print-architecture) signed-by=/usr/share/keyrings/openastro-archive-keyring.gpg] https://apt.openastro.net trixie $ALPACABRIDGE_COMPONENTS\" \
                 > /etc/apt/sources.list.d/openastro.list
             apt-get update -qq
         "; then
